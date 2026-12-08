@@ -91,6 +91,10 @@ which mode to pick:
 hermes skills install borealBytes/cf-pin/skills/cf-pin
 ```
 
+The community copy scans as **CAUTION** — the installer downloads two binaries —
+so Hermes asks before installing; add `--force` to accept. The official listing
+(PR open) carries built-in trust and needs no flag.
+
 Then just ask in plain language: *"put dashboard.html online for
 user@email.com"*. Hermes security-scans the skill before enabling it.
 
