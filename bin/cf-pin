@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""cf-pin - put a local dashboard on the internet behind an email + PIN gate.
+
+One command, no ports opened, no reverse proxy config:
+
+    cf-pin up report.html --email you@school.edu        # instant, no account
+    cf-pin up 3000 --email you@school.edu               # expose a running app
+    cf-pin up report.html --host dash.example.com --email you@school.edu
+
+Without --host it uses a Cloudflare Quick Tunnel: a random *.trycloudflare.com
+URL that lives as long as the process, gated by Cloudflare Access one-time PIN.
+With --host it builds a named tunnel on your own domain: stable URL, editable
+allowlist, survives restarts.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+VERSION = "1.0.0"
+STATE_DIR = os.path.expanduser("~/.config/cf-pin")
+STATE = os.path.join(STATE_DIR, "state.json")
+LOCAL_BIN = os.path.expanduser("~/.local/bin")
+CLOUDFLARED_URL = (
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/"
+    "cloudflared-linux-amd64"
+)
+ACCESS_MAX_SESSION = "24h"
+
+# ---------------------------------------------------------------- output
+
+
+def say(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+def step(label: str, msg: str) -> None:
+    print(f"  {label:<11} {msg}", flush=True)
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(f"\nerror: {msg}", file=sys.stderr, flush=True)
+    sys.exit(code)
+
+
+# ----------------------------------------------------------------- state
+
+
+LEGACY_STATE = os.path.expanduser("~/.config/cf-share/state.json")
+
+
+def load_state() -> dict:
+    if os.path.exists(STATE):
+        try:
+            return json.load(open(STATE))
+        except json.JSONDecodeError:
+            die(f"{STATE} is corrupt; delete it and run 'up' again")
+    # migrate anything published with the earlier cf-share prototype
+    if os.path.exists(LEGACY_STATE):
+        try:
+            st = json.load(open(LEGACY_STATE))
+        except json.JSONDecodeError:
+            return {}
+        if st:
+            save_state(st)
+            return st
+    return {}
+
+
+def save_state(st: dict) -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, STATE)
+
+
+# ----------------------------------------------------------------- tools
+
+
+def sh(cmd: list[str]) -> subprocess.CompletedProcess:
+    p = subprocess.run(cmd, text=True, capture_output=True)
+    if p.returncode != 0:
+        die(f"{' '.join(cmd)}\n{p.stdout}\n{p.stderr}")
+    return p
+
+
+def cloudflared() -> str | None:
+    for cand in (
+        os.environ.get("CLOUDFLARED_PATH"),
+        shutil.which("cloudflared"),
+        os.path.join(LOCAL_BIN, "cloudflared"),
+    ):
+        if cand and os.path.exists(cand):
+            return cand
+    return None
+
+
+def ensure_tools() -> str:
+    if shutil.which("cf"):
+        step("cf", sh(["cf", "--version"]).stdout.strip())
+    else:
+        step("cf", "installing (npm install --global cf) ...")
+        sh(["npm", "install", "--global", "cf"])
+        if not shutil.which("cf"):
+            die("cf installed but not on PATH")
+        step("cf", "installed")
+    cfd = cloudflared()
+    if not cfd:
+        step("cloudflared", "downloading ...")
+        os.makedirs(LOCAL_BIN, exist_ok=True)
+        dst = os.path.join(LOCAL_BIN, "cloudflared")
+        sh(["curl", "-sL", "-o", dst, CLOUDFLARED_URL])
+        os.chmod(dst, 0o755)
+        if sh([dst, "--version"]).returncode != 0:
+            die("cloudflared download failed")
+        cfd = dst
+    step("cloudflared", sh([cfd, "--version"]).stdout.strip().split()[2])
+    return cfd
+
+
+# ------------------------------------------------------------------- cf
+
+
+def cf(args: list[str], check: bool = True):
+    p = subprocess.run(["cf"] + args, text=True, capture_output=True)
+    out = (p.stdout or "").strip()
+    if not out:
+        if check and p.returncode != 0:
+            die(f"cf {' '.join(args)}\n{p.stdout}\n{p.stderr}")
+        return None
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        if check:
+            die(f"cf {' '.join(args)} did not return JSON:\n{out[:500]}")
+        return None
+    if check and p.returncode != 0:
+        die(f"cf {' '.join(args)}\n{out[:500]}\n{p.stderr}")
+    return data
+
+
+def unwrap(obj):
+    return obj["result"] if isinstance(obj, dict) and "result" in obj else obj
+
+
+def as_list(obj) -> list:
+    obj = unwrap(obj)
+    if isinstance(obj, list):
+        return obj
+    if isinstance(obj, dict):
+        for k in ("items", "data", "results"):
+            if isinstance(obj.get(k), list):
+                return obj[k]
+    return []
+
+
+def authed() -> bool:
+    return bool((cf(["auth", "whoami"], check=False) or {}).get("authenticated"))
+
+
+def require_auth() -> None:
+    if not authed():
+        die("not signed in. Run:\n  cf-pin login")
+
+
+# --------------------------------------------------------------- origins
+
+
+def free_port(start: int = 8100) -> int:
+    for p in range(start, start + 200):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    die("no free local port")
+
+
+def listening(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.4)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def resolve_target(target: str, host: str | None) -> dict:
+    """Turn a CLI target into {kind, url, root?, port?}."""
+    if target.isdigit():
+        port = int(target)
+        if not listening(port):
+            die(f"nothing is listening on 127.0.0.1:{port}")
+        return {"kind": "app", "url": f"http://127.0.0.1:{port}", "port": port}
+    if target.startswith(("http://", "https://")):
+        return {"kind": "app", "url": target}
+    p = os.path.abspath(os.path.expanduser(target))
+    if os.path.isfile(p):
+        root = os.path.join(STATE_DIR, "site-" + (host or "quick"))
+        os.makedirs(root, exist_ok=True)
+        link = os.path.join(root, "index.html")
+        if os.path.islink(link) or os.path.exists(link):
+            os.remove(link)
+        os.symlink(p, link)
+        return {"kind": "static", "root": root, "file": p}
+    if os.path.isdir(p):
+        idx = os.path.join(p, "index.html")
+        if not os.path.exists(idx):
+            say(f"  note        {p} has no index.html; visitors will see a file list")
+        return {"kind": "static", "root": p}
+    die(f"no such file, directory, port or URL: {target}")
+
+
+def start_static(origin: dict) -> None:
+    port = free_port()
+    origin["port"] = port
+    origin["url"] = f"http://127.0.0.1:{port}"
+    log = os.path.join(STATE_DIR, f"static-{port}.log")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1",
+         "--directory", origin["root"]],
+        stdout=open(log, "ab"), stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    origin["pid"] = proc.pid
+    for _ in range(40):
+        if listening(port):
+            break
+        time.sleep(0.25)
+    if not listening(port):
+        die(f"static server failed to start; see {log}")
+    step("origin", f"{origin['root']} on 127.0.0.1:{port} (pid {proc.pid})")
+
+
+# ------------------------------------------------------- named-tunnel bits
+KEEP = ("name", "domain", "type", "session_duration", "allowed_idps",
+        "auto_redirect_to_identity", "app_launcher_visible")
+
+
+def zone_for(host: str) -> dict:
+    zones = as_list(cf(["zones", "list"]))
+    best = None
+    for z in zones:
+        name = z.get("name", "")
+        if host == name or host.endswith("." + name):
+            if not best or len(name) > len(best.get("name", "")):
+                best = z
+    if not best:
+        visible = ", ".join(z.get("name", "") for z in zones) or "(none)"
+        die(f"no zone in this account matches {host}\nvisible zones: {visible}")
+    return best
+
+
+def ensure_tunnel(name: str) -> dict:
+    for t in as_list(cf(["tunnels", "list", "--name", name,
+                         "--is-deleted", "false"], check=False)):
+        if t.get("name") == name and not t.get("deleted_at"):
+            step("tunnel", f"{name} (reused)")
+            return t
+    t = unwrap(cf(["tunnels", "create", "--name", name, "--config-source", "cloudflare"]))
+    if not isinstance(t, dict) or not t.get("id"):
+        die(f"unexpected create output: {t}")
+    step("tunnel", f"{name} (created)")
+    return t
+
+
+def ensure_route(tunnel_id: str, host: str, url: str) -> None:
+    ingress = [{"hostname": host, "service": url}, {"service": "http_status:404"}]
+    cf(["tunnels", "config", "update", tunnel_id,
+        "--tunnel-config-ingress", json.dumps(ingress)])
+    step("route", f"{host} -> {url}")
+
+
+def ensure_dns(zone: dict, host: str, tunnel_id: str) -> None:
+    rel = host[: -len(zone["name"]) - 1] if host.endswith("." + zone["name"]) else host
+    body = {"type": "CNAME", "name": rel, "proxied": True, "ttl": 1,
+            "content": f"{tunnel_id}.cfargotunnel.com"}
+    for r in as_list(cf(["dns", "records", "list", "--zone", zone["name"],
+                         "--name", host], check=False)):
+        if r.get("name") == host:
+            if r.get("content") == body["content"]:
+                step("dns", f"{host} (ok)")
+                return
+            cf(["dns", "records", "edit", r["id"], "--zone", zone["name"],
+                "--body", json.dumps(body)])
+            step("dns", f"{host} (repointed)")
+            return
+    cf(["dns", "records", "create", "--zone", zone["name"], "--body", json.dumps(body)])
+    step("dns", f"{host} (created)")
+
+
+def ensure_idp() -> str:
+    for i in as_list(cf(["zero-trust", "identity-providers", "list"], check=False)):
+        if i.get("type") == "onetimepin":
+            step("idp", "one-time PIN (reused)")
+            return i["id"]
+    i = unwrap(cf(["zero-trust", "identity-providers", "create", "--body",
+                   json.dumps({"name": "One-time PIN", "type": "onetimepin"})]))
+    step("idp", "one-time PIN (created)")
+    return i["id"]
+
+
+def app_body(host: str, idp: str, emails: list[str], session: str) -> dict:
+    return {"name": f"cf-pin: {host}", "domain": host, "type": "self_hosted",
+            "session_duration": session, "allowed_idps": [idp],
+            "auto_redirect_to_identity": True, "app_launcher_visible": False,
+            "policies": [{"name": "allow-email", "decision": "allow",
+                          "include": [{"email": {"email": e}} for e in emails]}]}
+
+
+def find_app(host: str) -> dict | None:
+    for a in as_list(cf(["zero-trust", "access", "applications", "list"], check=False)):
+        if (a.get("domain") or "").split("/")[0] == host:
+            return a
+    return None
+
+
+def app_put(app: dict, policies: list) -> None:
+    body = {k: app[k] for k in KEEP if k in app}
+    body["policies"] = policies
+    cf(["zero-trust", "access", "applications", "update", app["id"],
+        "--body", json.dumps(body)])
+
+
+def merge_emails(app_id: str, emails: list[str], idp: str, host: str) -> bool:
+    app = unwrap(cf(["zero-trust", "access", "applications", "get", app_id]))
+    policies = app.get("policies") or app_body(host, idp, [], ACCESS_MAX_SESSION)["policies"]
+    current = {i["email"]["email"] for i in policies[0].get("include", []) if "email" in i}
+    wanted = current | set(emails)
+    if wanted == current:
+        return False
+    policies[0]["include"] = [{"email": {"email": e}} for e in sorted(wanted)]
+    app_put(app, policies)
+    return True
+
+
+def allowed_emails(app_id: str) -> list[str]:
+    app = unwrap(cf(["zero-trust", "access", "applications", "get", app_id])) or {}
+    out = []
+    for pol in app.get("policies", []):
+        for inc in pol.get("include", []):
+            if "email" in inc:
+                out.append(inc["email"]["email"])
+            elif "email_domain" in inc:
+                out.append("*@" + inc["email_domain"]["domain"])
+    return sorted(set(out))
+
+
+# ---------------------------------------------------------------- verify
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def check_gate(host: str, tries: int = 10) -> bool | None:
+    opener = urllib.request.build_opener(_NoRedirect)
+    hdrs = {"User-Agent": "Mozilla/5.0 (compatible; cf-pin/1.0 gate probe)"}
+    for _ in range(tries):
+        try:
+            r = opener.open(urllib.request.Request(f"https://{host}", headers=hdrs),
+                            timeout=10)
+            code, loc = r.status, r.headers.get("location", "")
+        except urllib.error.HTTPError as e:
+            code, loc = e.code, e.headers.get("location", "")
+        except Exception:
+            time.sleep(4)
+            continue
+        gated = code in (301, 302, 303, 307) and "cloudflareaccess.com" in loc
+        step("check", f"https://{host} -> {code} {'(gated)' if gated else loc[:60]}")
+        if gated:
+            return True
+        if code == 200:
+            return False
+        if code in (403, 429):
+            step("check", "edge bot-check; confirm in a browser")
+            return None
+        time.sleep(4)
+    return None
+
+
+# --------------------------------------------------------------- commands
+def cmd_init(args) -> None:
+    say("cf-pin init")
+    ensure_tools()
+    if authed():
+        who = cf(["auth", "whoami"], check=False) or {}
+        step("auth", f"signed in as {who.get('email', '?')}")
+        zones = as_list(cf(["zones", "list"], check=False))
+        step("zones", ", ".join(z.get("name", "") for z in zones) or "(none)")
+        st = load_state()
+        if st:
+            step("published", ", ".join(st))
+    else:
+        step("auth", "not signed in (only needed for --host)")
+
+
+def cmd_login(args) -> None:
+    ensure_tools()
+    if authed():
+        say("already signed in")
+        return
+    say("Open this link and enter the code within 5 minutes:\n"
+        "  https://dash.cloudflare.com/oauth2/device/verify\n")
+    p = subprocess.run(["cf", "auth", "login", "--no-browser"])
+    if p.returncode != 0 or not authed():
+        die("login did not complete")
+    say("signed in")
+
+
+def cmd_up(args) -> None:
+    cfd = ensure_tools()
+    emails = args.email or []
+    origin = resolve_target(args.target, args.host)
+
+    if origin["kind"] == "static":
+        start_static(origin)
+
+    if not args.host:
+        # ---- quick tunnel: no account, random URL, fixed allowlist
+        cmd = [cfd, "tunnel", "--url", origin["url"], "--no-autoupdate"]
+        for e in emails:
+            cmd += ["--allowed-mail", e]
+        say(f"\norigin {origin['url']}")
+        say("opening quick tunnel ...\n")
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+        printed = False
+        assert proc.stdout
+        for line in proc.stdout:
+            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+            if m and not printed:
+                printed = True
+                url = m.group(0)
+                say("=" * 66)
+                say(f"  {url}")
+                say("=" * 66)
+                say(f"  allowed: {', '.join(emails) if emails else 'ANYONE (no --email!)'}")
+                say("  the URL dies when this process stops and changes on restart\n")
+            elif "ERR" in line or "failed" in line.lower():
+                say(line.rstrip())
+        proc.wait()
+        if not printed:
+            die("quick tunnel did not produce a URL (rate limited? try again in a minute)")
+        return
+
+    # ---- named tunnel: needs an account
+    require_auth()
+    zone = zone_for(args.host)
+    step("zone", zone["name"])
+    name = args.tunnel_name or "cfpin-" + args.host.replace(".", "-")
+    tunnel = ensure_tunnel(name)
+    ensure_route(tunnel["id"], args.host, origin["url"])
+    ensure_dns(zone, args.host, tunnel["id"])
+    idp = ensure_idp()
+    app = find_app(args.host)
+    if app:
+        merge_emails(app["id"], emails, idp, args.host)
+        app_id = app["id"]
+        step("access", f"{args.host} (reused)")
+    else:
+        created = unwrap(cf(["zero-trust", "access", "applications", "create",
+                             "--body", json.dumps(app_body(args.host, idp, emails,
+                                                           args.session))]))
+        app_id = created["id"]
+        step("access", f"{args.host} (created)")
+
+    token = unwrap(cf(["tunnels", "token", "get", tunnel["id"]]))
+    token = token.get("token") if isinstance(token, dict) else token
+
+    st = load_state()
+    st[args.host] = {"kind": origin["kind"], "tunnel_id": tunnel["id"],
+                     "tunnel_name": name, "app_id": app_id, "idp_id": idp,
+                     "zone": zone["name"], "local_url": origin["url"],
+                     "emails": allowed_emails(app_id), "token": token}
+    if origin["kind"] == "static":
+        st[args.host].update(root=origin["root"], port=origin["port"],
+                             server_pid=origin.get("pid"))
+    save_state(st)
+
+    say(f"\n  https://{args.host}")
+    say(f"  allowed: {', '.join(st[args.host]['emails'])}\n")
+    check_gate(args.host)
+    say("\nconnecting ...")
+    os.execv(cfd, [cfd, "tunnel", "--no-autoupdate", "run", "--token", token])
+
+
+def cmd_start(args) -> None:
+    cfd = ensure_tools()
+    st = load_state()
+    if args.host not in st:
+        die(f"nothing published as {args.host}")
+    s = st[args.host]
+    if s["kind"] == "static" and not listening(s.get("port", 0)):
+        origin = {"kind": "static", "root": s["root"]}
+        start_static(origin)
+        s.update(port=origin["port"], local_url=origin["url"],
+                 server_pid=origin.get("pid"))
+        save_state(st)
+    say(f"connecting {s['tunnel_name']} -> {s['local_url']}")
+    os.execv(cfd, [cfd, "tunnel", "--no-autoupdate", "run", "--token", s["token"]])
+
+
+def cmd_allow(args) -> None:
+    require_auth()
+    st = load_state()
+    if args.host not in st:
+        die(f"nothing published as {args.host}")
+    s = st[args.host]
+    changed = merge_emails(s["app_id"], args.email, s.get("idp_id"), args.host)
+    s["emails"] = allowed_emails(s["app_id"])
+    save_state(st)
+    say(("updated" if changed else "no change") + ": " + ", ".join(s["emails"]))
+
+
+def cmd_deny(args) -> None:
+    require_auth()
+    st = load_state()
+    if args.host not in st:
+        die(f"nothing published as {args.host}")
+    s = st[args.host]
+    app = unwrap(cf(["zero-trust", "access", "applications", "get", s["app_id"]]))
+    policies = app.get("policies") or []
+    if not policies:
+        die("app has no policies")
+    drop = set(args.email)
+    policies[0]["include"] = [i for i in policies[0].get("include", [])
+                              if i.get("email", {}).get("email") not in drop]
+    app_put(app, policies)
+    s["emails"] = allowed_emails(s["app_id"])
+    save_state(st)
+    say("allowed: " + ", ".join(s["emails"]))
+
+
+def cmd_show(args) -> None:
+    st = load_state()
+    if not st:
+        say("nothing published yet")
+        return
+    online = authed()
+    for host, s in st.items():
+        say(f"https://{host}")
+        say(f"  origin     {s['local_url']} ({s['kind']})")
+        say(f"  tunnel     {s['tunnel_name']}")
+        emails = allowed_emails(s["app_id"]) if online else s.get("emails", [])
+        say("  allowed    " + (", ".join(emails) or "(none)"))
+
+
+def cmd_status(args) -> None:
+    require_auth()
+    st = load_state()
+    hosts = [args.host] if args.host else list(st)
+    if not hosts:
+        die("nothing published yet")
+    for host in hosts:
+        if host not in st:
+            die(f"nothing published as {host}")
+        s = st[host]
+        t = unwrap(cf(["tunnels", "get", s["tunnel_id"]])) or {}
+        conns = as_list(cf(["tunnels", "connections", "list",
+                            "--tunnel-id", s["tunnel_id"]], check=False))
+        say(f"{host}: tunnel {t.get('status')}, connections {len(conns)}")
+        if s["kind"] == "static":
+            say(f"  origin {'listening' if listening(s.get('port', 0)) else 'NOT listening'}")
+        check_gate(host)
+
+
+def cmd_stop(args) -> None:
+    st = load_state()
+    if args.host not in st:
+        die(f"nothing published as {args.host}")
+    pid = st[args.host].pop("server_pid", None)
+    save_state(st)
+    if pid:
+        try:
+            os.kill(pid, 15)
+            say(f"stopped origin pid {pid}")
+        except ProcessLookupError:
+            say("origin already stopped")
+    say("the tunnel stops when its process (cf-pin up/start) exits")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        prog="cf-pin", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"cf-pin {VERSION}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init", help="install cf + cloudflared, show auth state"
+                   ).set_defaults(fn=cmd_init)
+    sub.add_parser("login", help="sign in to Cloudflare (only needed for --host)"
+                   ).set_defaults(fn=cmd_login)
+
+    up = sub.add_parser("up", help="share a file, folder, port or URL")
+    up.add_argument("target", help="file, folder, port number, or http(s) URL")
+    up.add_argument("--email", action="append", default=[],
+                    help="allowed email (repeatable)")
+    up.add_argument("--host", help="public hostname on your own domain")
+    up.add_argument("--session", default=ACCESS_MAX_SESSION,
+                    help="how long a login lasts (default 24h)")
+    up.add_argument("--tunnel-name", help="tunnel name (default cfpin-<host>)")
+    up.set_defaults(fn=cmd_up)
+
+    start = sub.add_parser("start", help="re-run a named tunnel from saved state")
+    start.add_argument("--host", required=True)
+    start.set_defaults(fn=cmd_start)
+
+    allow = sub.add_parser("allow", help="add allowed emails (named tunnels)")
+    allow.add_argument("--host", required=True)
+    allow.add_argument("--email", action="append", required=True)
+    allow.set_defaults(fn=cmd_allow)
+
+    deny = sub.add_parser("deny", help="remove allowed emails (named tunnels)")
+    deny.add_argument("--host", required=True)
+    deny.add_argument("--email", action="append", required=True)
+    deny.set_defaults(fn=cmd_deny)
+
+    show = sub.add_parser("show", help="list what you published")
+    show.set_defaults(fn=cmd_show)
+
+    status = sub.add_parser("status", help="tunnel health + gate check")
+    status.add_argument("--host")
+    status.set_defaults(fn=cmd_status)
+
+    stop = sub.add_parser("stop", help="stop the local static origin")
+    stop.add_argument("--host", required=True)
+    stop.set_defaults(fn=cmd_stop)
+
+    args = ap.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
