@@ -1,6 +1,6 @@
 ---
 name: cf-pin
-description: Use when a local page must be shared on a gated public URL.
+description: Use when a local page or dev server must be shared on a gated public URL.
 version: 1.0.0
 author: Boreal Bytes (@borealBytes)
 license: Apache-2.0
@@ -8,8 +8,8 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [cloudflare, tunnel, access, otp, sharing, dashboards]
-    category: infrastructure
-    related_skills: [expose-local-web-service]
+    category: devops
+    requires_toolsets: [terminal]
 ---
 
 # cf-pin
