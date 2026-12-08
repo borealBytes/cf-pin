@@ -61,7 +61,7 @@ if git diff --cached --quiet; then
 fi
 
 git -c user.name="Boreal Bytes" -c user.email="206480607+borealBytes@users.noreply.github.com" \
-    commit -q -m "Add $SKILL skill: publish a local page behind an email + PIN gate
+    commit -q -m "Add $SKILL skill: share a local page on a Cloudflare Tunnel behind an email + PIN
 
 Vendored from borealBytes/cf-pin@$SRC_SHORT — that repository is the source of
 truth; run scripts/sync-official.sh there to update this copy.
