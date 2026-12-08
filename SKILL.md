@@ -2,7 +2,7 @@
 name: cf-pin
 description: Use when a local page must be shared on a gated public URL.
 version: 1.0.0
-author: Clayton Young / Superior Byte Works, LLC (@borealBytes)
+author: Boreal Bytes (@borealBytes)
 license: Apache-2.0
 platforms: [linux, macos]
 metadata:
