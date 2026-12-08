@@ -400,7 +400,8 @@ def cmd_init(args) -> None:
         if st:
             step("published", ", ".join(st))
     else:
-        step("auth", "not signed in (only needed for --host)")
+        step("auth", "not signed in — run 'cf-pin login' (once per machine/workspace,"
+                     " only needed for --host)")
 
 
 def cmd_login(args) -> None:

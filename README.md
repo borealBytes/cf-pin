@@ -157,18 +157,50 @@ connector token for named tunnels.
 | `cf-pin status [--host H]` | tunnel health + live gate check |
 | `cf-pin stop --host H` | stop the local static origin |
 
-## For instructors
+## First-time sign-in (named mode only)
 
-The whole student flow is two commands after the clone:
+Quick mode needs **no account at all**. Named mode (`--host`) is tied to a
+Cloudflare account, so you sign in once **per machine or workspace** — a fresh
+container or devbox means signing in again.
 
 ```bash
-./install.sh
-cf-pin up dashboard.html --email user@email.com
+cf-pin login
 ```
 
-No accounts, no login step, no DNS. If a student's link has to survive past the
-demo, they need their own Cloudflare account and a domain — that's the only
-place `--host` is worth teaching.
+It prints a link and a short code:
+
+```
+https://dash.cloudflare.com/oauth2/device/verify
+code: 9ciemkEp            (valid for 5 minutes)
+```
+
+Open the link, sign in to Cloudflare, paste the code, approve. Then confirm:
+
+```bash
+cf-pin init
+#   auth        signed in as user@email.com
+#   zones       example.com
+```
+
+What to know:
+
+- Credentials are stored for your user on that machine
+  (`~/.config/cloudflare/config/default.json`). Nothing is shared between
+  workspaces, so a rebuilt container starts signed out.
+- The code expires in five minutes. If it lapses, run `cf-pin login` again.
+- Seen `request_forbidden` / "No CSRF value available in the session cookie"?
+  Open `https://dash.cloudflare.com` and sign in there *first*, then reopen the
+  device link in that same tab. Private windows and in-app browsers break it.
+- The sign-in grants the CLI access to your whole account. If that's too broad,
+  create an API token with `Cloudflare Tunnel: Edit`,
+  `Access: Apps and Policies: Edit`, `DNS: Edit` and save it instead:
+
+  ```bash
+  mkdir -p ~/.config/cf-pin && chmod 700 ~/.config/cf-pin
+  printf '%s' 'TOKEN' > ~/.config/cf-pin/api-token && chmod 600 ~/.config/cf-pin/api-token
+  ```
+
+  `cf-pin` picks it up automatically and skips the device flow entirely.
 
 ## Caveats
 

@@ -38,6 +38,33 @@ cf-pin status --host dash.example.com                  # health + live gate prob
 `/`), a bare number is treated as an already-listening port, and `http(s)://`
 is passed through untouched.
 
+## First run: Cloudflare auth
+
+`up` without `--host` needs no account. `--host` does, and the sign-in is
+**per machine or workspace** — a new container means a new login. Always walk
+the user through it before promising a named URL.
+
+```bash
+cf-pin login     # prints https://dash.cloudflare.com/oauth2/device/verify + a 5-min code
+cf-pin init      # confirm: "auth  signed in as <email>", then list visible zones
+```
+
+Flow: run `cf-pin login`, surface the link and code verbatim, and end the turn —
+the code expires in five minutes, so don't sit polling it. On the next turn,
+check `cf-pin init`. Approve-then-forget is the usual failure: the user clicks
+the link but never enters the code.
+
+If the device page returns `request_forbidden` / "No CSRF value available in the
+session cookie", have them open `dash.cloudflare.com` and sign in *first*, then
+reopen the device link in that tab. Private windows and in-app browsers break
+the OAuth callback.
+
+No OAuth at all (headless, hostile browser, or they prefer least privilege):
+have them write a scoped token to `~/.config/cf-pin/api-token`, mode 600, with
+`Cloudflare Tunnel: Edit`, `Access: Apps and Policies: Edit`, `DNS: Edit`.
+`cf-pin` picks it up as `CLOUDFLARE_API_TOKEN` and skips the device flow.
+Never accept a token pasted into chat.
+
 ## Choosing a mode
 
 - No Cloudflare account, one-off demo, or you're about to close the laptop:
