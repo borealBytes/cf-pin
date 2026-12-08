@@ -31,7 +31,7 @@ jobs:
       - name: Docs reference real commands
         run: |
           set -eu
-          for cmd in init login up start allow deny show status stop; do
+          for cmd in init login up start allow deny users show status stop service; do
             ./bin/cf-pin "$cmd" --help > /dev/null 2>&1 || {
               echo "subcommand '$cmd' missing from the CLI"; exit 1; }
           done

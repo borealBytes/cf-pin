@@ -214,6 +214,66 @@ What to know:
 
   `cf-pin` picks it up automatically and skips the device flow entirely.
 
+## Managing who's allowed
+
+Named tunnels keep the allowlist on the Access application, so it can be read
+and changed without redeploying anything:
+
+```console
+$ cf-pin users --host dash.example.com
+dash.example.com  (2 allowed, live)
+  teammate@email.com
+  user@email.com
+
+$ cf-pin add --host dash.example.com --email grader@email.com
+updated: grader@email.com, teammate@email.com, user@email.com
+
+$ cf-pin remove --host dash.example.com --email teammate@email.com
+removed teammate@email.com
+still allowed (2): grader@email.com, user@email.com
+```
+
+`add`/`remove` are aliases for `allow`/`deny` — same command, friendlier names.
+`users` reads the live policy from Cloudflare; if you're signed out it prints
+the cached copy and labels it `[cached]`. Without `--host` it lists every
+published host.
+
+Quick tunnels have no application to edit — their allowlist is fixed when the
+process starts, so changing it means restarting with a new `--email` and a new
+URL. That's the main reason to move to `--host` once a link matters.
+
+## Run it in the background (optional)
+
+Named tunnels can be installed as a user service so the link comes back by
+itself after a reboot:
+
+```bash
+cf-pin service install --host dash.example.com     # systemd user unit, launchd on macOS
+cf-pin service status  --host dash.example.com     # service state + live gate check
+cf-pin service uninstall --host dash.example.com
+cf-pin service print   --host dash.example.com     # show the unit without installing it
+```
+
+What actually restarts depends on what you shared:
+
+| You shared | After a reboot |
+|---|---|
+| a file (`cf-pin up page.html`) | **fully automatic.** cf-pin owns the static server and the tunnel, so it restarts both. |
+| a folder (`cf-pin up ./site`) | **fully automatic.** Same reason. |
+| an app you already run (`cf-pin up 3000`) | **tunnel only.** cf-pin never started your app and can't restart it. |
+| a local URL (`cf-pin up http://localhost:8501`) | **tunnel only.** Same. |
+
+So for an app, the service brings the *tunnel* back but the origin is on you:
+give the app its own autostart (a systemd unit, `pm2`, a tmux session your
+shell profile rebuilds, a devcontainer `postStartCommand`). If it isn't running,
+the public URL serves `502` while `cf-pin status` still reports a healthy
+tunnel — the tunnel is fine, the thing behind it is gone. `cf-pin start` warns
+about exactly this when the port is dead.
+
+In a container there is no init system to register with. `service install`
+detects that, writes `~/.config/cf-pin/autostart-<host>.sh`, and tells you to
+call it from whatever starts the box. It still dies with the container.
+
 ## What `up --host` actually creates
 
 Every step is idempotent: re-running `up` reuses what already exists instead of
@@ -300,11 +360,13 @@ Full list with causes: [references/troubleshooting.md](references/troubleshootin
 | `cf-pin login` | Cloudflare device-code sign-in (named mode) |
 | `cf-pin up TARGET [--email] [--host]` | share a file, folder, port or URL |
 | `cf-pin start --host H` | bring a named tunnel back after a reboot |
-| `cf-pin allow --host H --email E` | add an address to the allowlist |
-| `cf-pin deny --host H --email E` | remove one |
+| `cf-pin allow --host H --email E` | add an address (`add` is the same command) |
+| `cf-pin deny --host H --email E` | remove one (`remove` is the same command) |
+| `cf-pin users [--host H]` | list the allowlist, live from Cloudflare |
 | `cf-pin show` | what's published, its origin, and who's allowed |
 | `cf-pin status [--host H]` | tunnel health + live gate check |
 | `cf-pin stop --host H` | stop the local static origin |
+| `cf-pin service install --host H` | systemd/launchd autostart for the tunnel (`uninstall`, `status`, `print`) |
 
 ## Project layout
 

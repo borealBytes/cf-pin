@@ -343,16 +343,30 @@ def merge_emails(app_id: str, emails: list[str], idp: str, host: str) -> bool:
     return True
 
 
-def allowed_emails(app_id: str) -> list[str]:
-    app = unwrap(cf(["zero-trust", "access", "applications", "get", app_id])) or {}
+def _emails_from_app(app: dict) -> list[str]:
     out = []
-    for pol in app.get("policies", []):
+    for pol in (app or {}).get("policies", []):
         for inc in pol.get("include", []):
             if "email" in inc:
                 out.append(inc["email"]["email"])
             elif "email_domain" in inc:
                 out.append("*@" + inc["email_domain"]["domain"])
     return sorted(set(out))
+
+
+def allowed_emails(app_id: str) -> list[str]:
+    return _emails_from_app(unwrap(cf(["zero-trust", "access", "applications", "get",
+                                       app_id])) or {})
+
+
+def current_emails(entry: dict, online: bool) -> tuple[list[str], bool]:
+    """Live policy if we can read it, otherwise the cached copy. (list, is_live)."""
+    if online and entry.get("app_id"):
+        data = cf(["zero-trust", "access", "applications", "get", entry["app_id"]],
+                  check=False)
+        if data:
+            return _emails_from_app(unwrap(data)), True
+    return entry.get("emails", []), False
 
 
 # ---------------------------------------------------------------- verify
@@ -506,6 +520,12 @@ def cmd_start(args) -> None:
         s.update(port=origin["port"], local_url=origin["url"],
                  server_pid=origin.get("pid"))
         save_state(st)
+    else:
+        m = re.search(r"127\.0\.0\.1:(\d+)", s.get("local_url", ""))
+        if s["kind"] == "app" and m and not listening(int(m.group(1))):
+            step("warn", f"nothing listening on 127.0.0.1:{m.group(1)} — the tunnel will")
+            say("              serve 502s until your app is up. cf-pin does not start")
+            say("              app processes; give the app its own autostart.")
     say(f"connecting {s['tunnel_name']} -> {s['local_url']}")
     os.execv(cfd, [cfd, "tunnel", "--no-autoupdate", "run", "--token", s["token"]])
 
@@ -533,12 +553,40 @@ def cmd_deny(args) -> None:
     if not policies:
         die("app has no policies")
     drop = set(args.email)
+    before = _emails_from_app(app)
     policies[0]["include"] = [i for i in policies[0].get("include", [])
                               if i.get("email", {}).get("email") not in drop]
     app_put(app, policies)
     s["emails"] = allowed_emails(s["app_id"])
     save_state(st)
-    say("allowed: " + ", ".join(s["emails"]))
+    gone = sorted(set(before) - set(s["emails"]))
+    if gone:
+        say("removed " + ", ".join(gone))
+    else:
+        say("nothing to remove — " + ", ".join(sorted(drop)) + " was not on the list")
+    say(f"still allowed ({len(s['emails'])}): " + (", ".join(s["emails"]) or "none"))
+
+
+def cmd_users(args) -> None:
+    st = load_state()
+    if not st:
+        say("nothing published yet")
+        return
+    hosts = [args.host] if args.host else list(st)
+    online = bool(shutil.which("cf")) and authed()
+    for host in hosts:
+        if host not in st:
+            die(f"nothing published as {host}")
+        emails, live = current_emails(st[host], online)
+        st[host]["emails"] = emails
+        tag = "live" if live else "cached — run 'cf-pin login' for the live policy"
+        say(f"{host}  ({len(emails)} allowed, {tag})")
+        for e in emails:
+            say(f"  {e}")
+        if not emails:
+            say("  (none — nobody can request a PIN)")
+    if online:
+        save_state(st)
 
 
 def cmd_show(args) -> None:
@@ -548,11 +596,12 @@ def cmd_show(args) -> None:
         return
     online = authed()
     for host, s in st.items():
+        emails, live = current_emails(s, online)
         say(f"https://{host}")
         say(f"  origin     {s['local_url']} ({s['kind']})")
         say(f"  tunnel     {s['tunnel_name']}")
-        emails = allowed_emails(s["app_id"]) if online else s.get("emails", [])
-        say("  allowed    " + (", ".join(emails) or "(none)"))
+        say("  allowed    " + (", ".join(emails) or "(none)")
+            + ("" if live else "  [cached]"))
 
 
 def cmd_status(args) -> None:
@@ -589,6 +638,175 @@ def cmd_stop(args) -> None:
     say("the tunnel stops when its process (cf-pin up/start) exits")
 
 
+# --------------------------------------------------------------- service
+UNIT_DIR = os.path.expanduser("~/.config/systemd/user")
+LAUNCH_DIR = os.path.expanduser("~/Library/LaunchAgents")
+
+
+def slug(host: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", host.lower()).strip("-")
+
+
+def invocation(host: str) -> list[str]:
+    # stdlib only, so a bare `env python3` keeps the unit portable — pinning
+    # sys.executable would bake in a venv path that a rebuild can delete
+    return ["/usr/bin/env", "python3", os.path.realpath(__file__), "start", "--host", host]
+
+
+def unit_text(host: str) -> str:
+    path = ":".join([os.path.join(os.path.expanduser("~"), ".local", "bin"),
+                     "/usr/local/bin", "/usr/bin", "/bin"])
+    return (
+        "[Unit]\n"
+        f"Description=cf-pin: publish https://{host}\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart={' '.join(invocation(host))}\n"
+        f"WorkingDirectory={os.path.expanduser('~')}\n"
+        f"Environment=PATH={path}\n"
+        "Restart=always\n"
+        "RestartSec=5\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def plist_text(host: str) -> str:
+    label = f"com.cf-pin.{slug(host)}"
+    args = "".join(f"        <string>{a}</string>\n" for a in invocation(host))
+    log = os.path.join(STATE_DIR, f"service-{slug(host)}.log")
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n<dict>\n'
+        f"    <key>Label</key><string>{label}</string>\n"
+        f"    <key>ProgramArguments</key>\n    <array>\n{args}    </array>\n"
+        "    <key>RunAtLoad</key><true/>\n"
+        "    <key>KeepAlive</key><true/>\n"
+        f"    <key>StandardOutPath</key><string>{log}</string>\n"
+        f"    <key>StandardErrorPath</key><string>{log}</string>\n"
+        "</dict>\n</plist>\n"
+    )
+
+
+def has_systemd_user() -> bool:
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        return subprocess.run(["systemctl", "--user", "show-environment"],
+                              capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def cmd_service(args) -> None:
+    st = load_state()
+    host = args.host
+    if host not in st:
+        die(f"nothing published as {host}\n"
+            f"  publish it first: cf-pin up TARGET --host {host} --email user@email.com")
+    if not st[host].get("token"):
+        die(f"no connector token stored for {host}; re-run 'up --host {host}'")
+
+    mac = sys.platform == "darwin"
+    s = slug(host)
+    text = plist_text(host) if mac else unit_text(host)
+
+    if args.action == "print":
+        say(text)
+        return
+
+    if args.action == "install":
+        if mac:
+            path = os.path.join(LAUNCH_DIR, f"com.cf-pin.{s}.plist")
+            os.makedirs(LAUNCH_DIR, exist_ok=True)
+            open(path, "w").write(text)
+            subprocess.run(["launchctl", "unload", path], capture_output=True)
+            r = subprocess.run(["launchctl", "load", "-w", path], capture_output=True, text=True)
+            if r.returncode != 0:
+                die(f"launchctl load failed: {r.stderr.strip()}")
+            step("service", f"launchd agent loaded ({path})")
+        elif has_systemd_user():
+            os.makedirs(UNIT_DIR, exist_ok=True)
+            path = os.path.join(UNIT_DIR, f"cf-pin-{s}.service")
+            open(path, "w").write(text)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+            r = subprocess.run(["systemctl", "--user", "enable", "--now", f"cf-pin-{s}.service"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                die(f"systemctl enable failed:\n{r.stdout}\n{r.stderr}")
+            step("service", f"systemd user unit enabled ({path})")
+            linger = subprocess.run(["loginctl", "enable-linger", os.environ.get("USER", "")],
+                                    capture_output=True, text=True)
+            if linger.returncode != 0:
+                step("note", "could not enable linger — service may stop at logout")
+        else:
+            path = os.path.join(STATE_DIR, f"autostart-{s}.sh")
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(path, "w") as f:
+                f.write("#!/usr/bin/env bash\n"
+                        "# generated by cf-pin - run this from whatever starts your box\n"
+                        f"exec {' '.join(invocation(host))}\n")
+            os.chmod(path, 0o755)
+            step("service", f"no init system here — wrote {path}")
+            say("  next        call that script from your container's start hook")
+            say("              (devcontainer postStartCommand, Coder template")
+            say("              startup script, or a line in ~/.bashrc)")
+            say("              it will die with the container either way")
+        say("")
+        if st[host]["kind"] == "app":
+            step("note", "this origin is an app cf-pin did not start — the service")
+            say("              restarts the tunnel only. Give the app its own")
+            say("              autostart, or the link will 502 after a reboot.")
+        say(f"  public      https://{host}")
+        return
+
+    if args.action == "uninstall":
+        if mac:
+            path = os.path.join(LAUNCH_DIR, f"com.cf-pin.{s}.plist")
+            if os.path.exists(path):
+                subprocess.run(["launchctl", "unload", path], capture_output=True)
+                os.remove(path)
+                step("service", "launchd agent unloaded and removed")
+            else:
+                step("service", "no launchd agent installed")
+        elif has_systemd_user():
+            unit = f"cf-pin-{s}.service"
+            subprocess.run(["systemctl", "--user", "disable", "--now", unit], capture_output=True)
+            path = os.path.join(UNIT_DIR, unit)
+            if os.path.exists(path):
+                os.remove(path)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
+            step("service", "systemd user unit disabled and removed")
+        else:
+            path = os.path.join(STATE_DIR, f"autostart-{s}.sh")
+            if os.path.exists(path):
+                os.remove(path)
+                step("service", "autostart script removed")
+            else:
+                step("service", "no autostart script installed")
+        return
+
+    # status
+    if mac:
+        r = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
+        line = next((l for l in r.stdout.splitlines() if f"com.cf-pin.{s}" in l), None)
+        step("service", line.strip() if line else "not installed")
+    elif has_systemd_user():
+        r = subprocess.run(["systemctl", "--user", "is-active", f"cf-pin-{s}.service"],
+                           capture_output=True, text=True)
+        step("service", f"{r.stdout.strip() or 'unknown'} (systemd user unit)")
+    else:
+        path = os.path.join(STATE_DIR, f"autostart-{s}.sh")
+        step("service", f"script {'present' if os.path.exists(path) else 'absent'}"
+                        " (no init system)")
+    step("public", f"https://{host}")
+    check_gate(host)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         prog="cf-pin", description=__doc__,
@@ -615,15 +833,19 @@ def main() -> None:
     start.add_argument("--host", required=True)
     start.set_defaults(fn=cmd_start)
 
-    allow = sub.add_parser("allow", help="add allowed emails (named tunnels)")
+    allow = sub.add_parser("allow", aliases=["add"], help="add allowed emails (named tunnels)")
     allow.add_argument("--host", required=True)
     allow.add_argument("--email", action="append", required=True)
     allow.set_defaults(fn=cmd_allow)
 
-    deny = sub.add_parser("deny", help="remove allowed emails (named tunnels)")
+    deny = sub.add_parser("deny", aliases=["remove"], help="remove allowed emails")
     deny.add_argument("--host", required=True)
     deny.add_argument("--email", action="append", required=True)
     deny.set_defaults(fn=cmd_deny)
+
+    users = sub.add_parser("users", aliases=["who"], help="list the email allowlist")
+    users.add_argument("--host", help="one host (default: every published host)")
+    users.set_defaults(fn=cmd_users)
 
     show = sub.add_parser("show", help="list what you published")
     show.set_defaults(fn=cmd_show)
@@ -635,6 +857,12 @@ def main() -> None:
     stop = sub.add_parser("stop", help="stop the local static origin")
     stop.add_argument("--host", required=True)
     stop.set_defaults(fn=cmd_stop)
+
+    svc = sub.add_parser("service", help="run a named tunnel as a background service")
+    svc.add_argument("action", choices=["install", "uninstall", "status", "print"],
+                     help="print shows the generated unit without installing it")
+    svc.add_argument("--host", required=True)
+    svc.set_defaults(fn=cmd_service)
 
     args = ap.parse_args()
     args.fn(args)

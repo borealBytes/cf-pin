@@ -30,6 +30,8 @@ cf-pin up report.html --email user@email.com          # quick: no account, rando
 cf-pin up 3000 --email user@email.com                 # quick: running app
 cf-pin up report.html --host dash.example.com --email user@email.com   # named
 cf-pin allow --host dash.example.com --email teammate@email.com
+cf-pin users --host dash.example.com                  # who's allowed (live)
+cf-pin remove --host dash.example.com --email gone@email.com
 cf-pin show                                            # what's up, who's allowed
 cf-pin status --host dash.example.com                  # health + live gate probe
 ```
@@ -73,6 +75,28 @@ Never accept a token pasted into chat.
 - Anything you'll link to twice, or an allowlist that changes: **named**
   (`--host`). Needs `cf-pin login` once and a zone in that account. Stable
   hostname, `allow`/`deny` edit the live policy.
+
+## Keeping it up (optional)
+
+`cf-pin service install --host H` registers a systemd user unit (launchd on
+macOS) that runs `cf-pin start --host H`, so the link returns after a reboot.
+`print` shows the unit, `status` reports it, `uninstall` removes it.
+
+Be precise about what that covers, because the distinction is the whole point:
+
+| Shared target | What the service restarts |
+|---|---|
+| `--file` / `--dir` | everything — cf-pin owns a stdlib static server and the tunnel |
+| `--port` / `--url` | **the tunnel only** — the app is somebody else's process |
+
+For an app, say so out loud: the tunnel will come back, the origin won't, and
+the URL serves `502` while `status` still says the tunnel is healthy. The app
+needs its own autostart. `cf-pin start` already warns when the target port is
+dead; echo that warning in the handoff instead of implying the link is durable.
+
+In a container there is no init system: `install` falls back to writing
+`~/.config/cf-pin/autostart-<host>.sh` for the host's start hook, and nothing
+survives a rebuild.
 
 ## Verify before you report success
 
