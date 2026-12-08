@@ -81,6 +81,25 @@ $ cf-pin init
   auth        not signed in — run 'cf-pin login' (only needed for --host)
 ```
 
+## 🤖 Install as a Hermes skill
+
+If you use [Hermes Agent](https://hermes-agent.nousresearch.com), let the agent
+install it for you — the skill carries the same CLI and the same rules about
+which mode to pick:
+
+```bash
+hermes skills install borealBytes/cf-pin/skills/cf-pin
+```
+
+Then just ask in plain language: *"put dashboard.html online for
+user@email.com"*. Hermes security-scans the skill before enabling it.
+
+Prefer it to show up in skill search too? Add the repo as a tap:
+
+```bash
+hermes skills tap add borealBytes/cf-pin
+```
+
 ## 🧩 What you can share
 
 | You have | Command |
