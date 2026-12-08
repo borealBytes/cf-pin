@@ -1,6 +1,6 @@
 # cf-pin 📌
 
-> **Put a local page on the internet in one command — and make people prove who they are before they see it.**
+> **A PIN gate for local pages — one command puts a file, folder or dev server on a public URL behind an email + one-time PIN, served through a Cloudflare Tunnel.**
 
 `cf-pin` publishes a file, a folder, or an app already running on your machine to
 a public HTTPS URL gated by **Cloudflare Access**. You name the email addresses;

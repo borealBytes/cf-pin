@@ -1,6 +1,6 @@
 ---
 name: cf-pin
-description: Use when a local page or dev server must be shared on a gated public URL.
+description: Share a local page on a Cloudflare Tunnel behind email + PIN.
 version: 1.0.0
 author: Boreal Bytes (@borealBytes)
 license: Apache-2.0
@@ -15,7 +15,8 @@ metadata:
 # cf-pin
 
 Share a local file, folder, port or URL on a public HTTPS link gated by an
-email + one-time PIN. One binary, one command, no inbound port.
+email + one-time PIN, served through a Cloudflare Tunnel. One binary, one
+command, no inbound port.
 
 Use this whenever the ask is "let someone else look at what I built" — a
 dashboard, a report, a notebook export, a dev server — and the audience is
