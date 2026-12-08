@@ -16,23 +16,25 @@ jobs:
           python-version: "3.11"
 
       - name: Syntax check
-        run: python -m py_compile bin/cf-pin
+        run: python -m py_compile skills/cf-pin/scripts/cf-pin
 
       - name: Shell check
-        run: bash -n install.sh
+        run: |
+          bash -n install.sh
+          bash -n skills/cf-pin/scripts/install.sh
 
       - name: CLI runs without dependencies
         run: |
-          chmod +x bin/cf-pin
-          ./bin/cf-pin --version
-          ./bin/cf-pin --help
-          ./bin/cf-pin show || true
+          chmod +x skills/cf-pin/scripts/cf-pin
+          ./skills/cf-pin/scripts/cf-pin --version
+          ./skills/cf-pin/scripts/cf-pin --help
+          ./skills/cf-pin/scripts/cf-pin show || true
 
       - name: Docs reference real commands
         run: |
           set -eu
           for cmd in init login up start allow deny users show status stop service; do
-            ./bin/cf-pin "$cmd" --help > /dev/null 2>&1 || {
+            ./skills/cf-pin/scripts/cf-pin "$cmd" --help > /dev/null 2>&1 || {
               echo "subcommand '$cmd' missing from the CLI"; exit 1; }
           done
 

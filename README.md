@@ -9,7 +9,7 @@ change, no hand-written DNS record, no reverse proxy, no certificate, no inbound
 port.
 
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](bin/cf-pin)
+[![python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](skills/cf-pin/scripts/cf-pin)
 [![inbound ports](https://img.shields.io/badge/inbound%20ports-0-brightgreen.svg)](#how-it-works)
 [![ci](https://github.com/borealBytes/cf-pin/actions/workflows/ci.yml/badge.svg)](https://github.com/borealBytes/cf-pin/actions/workflows/ci.yml)
 
@@ -63,7 +63,7 @@ flowchart TD
 git clone https://github.com/borealBytes/cf-pin.git
 cd cf-pin
 ./install.sh
-cf-pin up examples/dashboard.html --email user@email.com
+cf-pin up skills/cf-pin/assets/dashboard.html --email user@email.com
 ```
 
 Three commands, about a minute. No account, no login, no DNS.
@@ -99,6 +99,25 @@ Prefer it to show up in skill search too? Add the repo as a tap:
 ```bash
 hermes skills tap add borealBytes/cf-pin
 ```
+
+## 🧱 Layout and other harnesses
+
+This is a **multi-skill repo**: one self-contained folder per skill under
+`skills/`, each with its own `SKILL.md`, `scripts/`, `references/` and `assets/`.
+Adding a second skill means creating `skills/<name>/SKILL.md` — nothing else
+needs rewiring, and `hermes skills tap add borealBytes/cf-pin` picks it up.
+
+The layout follows the Agent Skills convention (a directory with `SKILL.md` plus
+optional `scripts/`, `references/`, `assets/`), so it is not Hermes-only:
+
+| Harness | How to use it |
+|---|---|
+| Hermes Agent | `hermes skills install borealBytes/cf-pin/skills/cf-pin` |
+| Claude Code and other `SKILL.md` agents | copy or symlink `skills/cf-pin` into that agent's skills directory |
+| Any agent, or a human | `git clone` + `./install.sh`, then it is just a CLI on `PATH` |
+
+Nothing in the skill depends on Hermes tooling: `scripts/cf-pin` is stdlib
+Python, and the installer is plain bash.
 
 ## 🧩 What you can share
 
@@ -366,11 +385,13 @@ Full list with causes: [skills/cf-pin/references/troubleshooting.md](skills/cf-p
 ## 📁 Project layout
 
 ```
-bin/cf-pin                              the CLI — stdlib only, nothing to pip install
-install.sh                              installs cf + cloudflared, links the CLI
-examples/dashboard.html                 self-contained demo page
-skills/cf-pin/SKILL.md                  the Hermes skill (tap-installable)
+skills/cf-pin/                          the skill — everything below ships with it
+skills/cf-pin/SKILL.md                  agent-facing instructions
+skills/cf-pin/scripts/cf-pin            the CLI — stdlib only, nothing to pip install
+skills/cf-pin/scripts/install.sh        installs cf + cloudflared, links the CLI
 skills/cf-pin/references/               error-by-error fixes
+skills/cf-pin/assets/dashboard.html     self-contained demo page
+install.sh                              thin wrapper → skills/cf-pin/scripts/install.sh
 .github/workflows/ci.yml                compile, shell syntax, subcommand + template checks
 ```
 

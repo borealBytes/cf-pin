@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -1000,4 +1001,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # behave like a normal CLI when the reader closes the pipe (| head)
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     main()

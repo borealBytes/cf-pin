@@ -24,6 +24,9 @@ rules first.
 
 ## Commands
 
+If `cf-pin` is not on your `PATH` yet, run `scripts/install.sh` from this
+skill's directory first — it installs `cf` and `cloudflared` and links the CLI.
+
 ```bash
 cf-pin init                                            # install deps, check auth
 cf-pin up report.html --email user@email.com          # quick: no account, random URL
