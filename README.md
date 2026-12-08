@@ -326,7 +326,7 @@ Cloudflare-side resources stay where they are.
 | `request_forbidden` on device login | sign in at dash.cloudflare.com first, then enter the code |
 | `no zone in this account` | wrong account, or the token lacks `DNS: Edit` |
 
-Full list with causes: [references/troubleshooting.md](references/troubleshooting.md).
+Full list with causes: [skills/cf-pin/references/troubleshooting.md](skills/cf-pin/references/troubleshooting.md).
 
 ## 📖 Commands
 
@@ -347,12 +347,12 @@ Full list with causes: [references/troubleshooting.md](references/troubleshootin
 ## 📁 Project layout
 
 ```
-bin/cf-pin                      the CLI — stdlib only, nothing to pip install
-install.sh                      installs cf + cloudflared, links the CLI
-examples/dashboard.html         self-contained demo page
-references/troubleshooting.md   error-by-error fixes
-SKILL.md                        agent-facing instructions
-.github/workflows/ci.yml        compile, shell syntax, subcommand + template checks
+bin/cf-pin                              the CLI — stdlib only, nothing to pip install
+install.sh                              installs cf + cloudflared, links the CLI
+examples/dashboard.html                 self-contained demo page
+skills/cf-pin/SKILL.md                  the Hermes skill (tap-installable)
+skills/cf-pin/references/               error-by-error fixes
+.github/workflows/ci.yml                compile, shell syntax, subcommand + template checks
 ```
 
 ## License

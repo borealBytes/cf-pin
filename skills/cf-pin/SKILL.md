@@ -153,5 +153,5 @@ broken gate; confirm in a real browser.
 - **Quick tunnels are rate-limited** (`429 Tunnelstore request failed`). Space
   attempts by a minute; don't loop restarts.
 
-Full docs, errors and fixes: [README.md](README.md),
+Full docs, errors and fixes: [README.md](../../README.md),
 [references/troubleshooting.md](references/troubleshooting.md).
