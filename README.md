@@ -399,6 +399,16 @@ install.sh                              thin wrapper → skills/cf-pin/scripts/i
 .github/workflows/ci.yml                compile, shell syntax, subcommand + template checks
 ```
 
+## 🤝 Contributing
+
+One source of truth: the skill lives in `skills/cf-pin/`. This README, the
+community install, and the official copy under `optional-skills/` in
+`NousResearch/hermes-agent` are all generated from or synced to it.
+
+- Change map and release steps: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Agent instructions for this repo: [AGENTS.md](AGENTS.md)
+- Ship a change to the official skill: `./scripts/sync-official.sh`
+
 ## License
 
 Apache-2.0.
