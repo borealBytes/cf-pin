@@ -1,38 +1,63 @@
-# cf-pin
+# cf-pin 📌
 
-**Put a local dashboard on the internet in one command — behind an email + PIN gate.**
+> **Put a local page on the internet in one command — and make people prove who they are before they see it.**
+
+`cf-pin` publishes a file, a folder, or an app already running on your machine to
+a public HTTPS URL gated by **Cloudflare Access**. You name the email addresses;
+everyone else is refused before a single byte of your page is served. No firewall
+change, no hand-written DNS record, no reverse proxy, no certificate, no inbound
+port.
 
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](bin/cf-pin)
-[![deps](https://img.shields.io/badge/deps-cf%20%2B%20cloudflared-0ea5e9.svg)](#install)
 [![inbound ports](https://img.shields.io/badge/inbound%20ports-0-brightgreen.svg)](#how-it-works)
 [![ci](https://github.com/borealBytes/cf-pin/actions/workflows/ci.yml/badge.svg)](https://github.com/borealBytes/cf-pin/actions/workflows/ci.yml)
 
-No firewall rules, no DNS zone file, no reverse proxy, no certificate to renew,
-no inbound port. `cf-pin` opens an outbound tunnel to Cloudflare and wraps it in
-a Cloudflare Access one-time-PIN login, so a visitor proves an email address
-before they see a byte of your page.
+**Why people use it**
+
+- 🔒 **Private by default** — a per-person email allowlist, not a shared password or a link that leaks.
+- ⚡ **One command** — `cf-pin up dashboard.html --email them@example.com`, done in seconds.
+- 🧱 **Nothing to operate** — no nginx, no cert renewal, no exposed port to patch.
+- 🤝 **Works where you work** — laptop, devcontainer, Coder workspace, CI box.
+
+| At a glance | |
+|---|---|
+| **Public URL** | random `*.trycloudflare.com`, or your own hostname with `--host` |
+| **Who gets in** | only the email addresses you list — each one gets a one-time PIN |
+| **Setup** | nothing for quick mode; one Cloudflare sign-in for your own domain |
+| **Cost** | $0 — Cloudflare's free tier covers 50 users per account |
+
+**Which setup?** Pick the smallest thing that solves the problem:
+
+| Who needs it | Use | What it costs you |
+|---|---|---|
+| **Only you**, on this machine or in this workspace | **nothing** — open `localhost:PORT`, or Coder's port-forward / `ssh -L` | zero setup, no Cloudflare at all |
+| Someone else, **for an hour** | quick tunnel (no `--host`) | no account; random URL that dies with the process |
+| **Anyone, durably** — a deployed or production-facing page | **named tunnel (`--host`)** ← recommended default | one Cloudflare sign-in, stable URL, editable allowlist |
+
+Named is the one to reach for whenever the link has to survive the day: it keeps
+the same hostname, lets you add and remove people later, and comes back after a
+restart. Quick tunnels exist for throwaway tests, and localhost is all you need
+when you are the only viewer.
 
 ```bash
 cf-pin up dashboard.html --email user@email.com
 ```
 
-That prints a URL. Send it. They type their email, get a six-digit PIN, and
-they're in. Everyone else gets `403`.
+That prints a URL. Send it. They type their email, get a PIN, and they're in.
+Everyone else gets `403`. Press `Ctrl-C` and the link is gone.
 
 ```mermaid
-flowchart LR
-    V([Visitor]) -->|HTTPS| E[Cloudflare edge]
-    E --> A{Access policy<br/>email + PIN}
-    A -->|allowed| T[cloudflared tunnel]
-    A -->|not on list| X([403 · no email sent])
-    T --> O["127.0.0.1:PORT<br/>(loopback only)"]
-    O --> D[your dashboard]
+flowchart TD
+    V([Visitor]) -->|HTTPS| E[Cloudflare]
+    E --> A{Email + PIN<br/>valid?}
+    A -->|allowed| T[tunnel] --> O["127.0.0.1:PORT"] --> D[your page]
+    A -->|denied| X([403])
 ```
 
 ---
 
-## Quick start
+## 🚀 Quick start
 
 ```bash
 git clone https://github.com/borealBytes/cf-pin.git
@@ -41,49 +66,24 @@ cd cf-pin
 cf-pin up examples/dashboard.html --email user@email.com
 ```
 
-Three commands, about a minute. No account, no login, no DNS. Press `Ctrl-C` and
-the link is dead.
-
-## Why this instead of…
-
-| Alternative | What it costs you |
-|---|---|
-| `ngrok http 3000` | a shared password or a whole OAuth account, not a per-person email allowlist |
-| opening a firewall port | a public IP, a certificate, and something new to patch |
-| a shared Drive/S3 link | no auth at all, or a link that works forever for whoever it gets forwarded to |
-| Coder port sharing | every guest needs an account on your deployment |
-| Cloudflare Tunnel by hand | five products in a dashboard, or a pile of API calls |
-
-`cf-pin` is the "I just want to show someone this" path: one command, real auth,
-nothing to operate.
-
-## Install
-
-```bash
-git clone https://github.com/borealBytes/cf-pin.git
-cd cf-pin
-./install.sh
-```
-
-`install.sh` installs the Cloudflare CLI (`cf`), downloads `cloudflared`, and
-links `cf-pin` into `~/.local/bin`, printing a PATH hint if that directory isn't
-on your `PATH`.
+Three commands, about a minute. No account, no login, no DNS.
 
 **Requires:** Node.js 20+, Python 3.9+, `curl`. Linux and macOS.
 
-Confirm the install:
+`install.sh` installs the Cloudflare CLI (`cf`), downloads `cloudflared`, and
+links `cf-pin` into `~/.local/bin`, printing a PATH hint if that directory isn't
+on your `PATH`. Verify with:
 
 ```console
 $ cf-pin init
-cf-pin init
   cf          1.0.0-rc.9
   cloudflared 2026.12.0
   auth        not signed in — run 'cf-pin login' (only needed for --host)
 ```
 
-## Use it
+## 🧩 What you can share
 
-| I want to share… | Command |
+| You have | Command |
 |---|---|
 | One HTML file | `cf-pin up report.html --email user@email.com` |
 | A folder of files | `cf-pin up ./site --email user@email.com` |
@@ -92,7 +92,7 @@ cf-pin init
 
 `TARGET` is auto-detected: a path is served statically, a bare number is treated
 as an already-listening port, `http(s)://` is passed through untouched. A single
-file is served as `/`, so the link has no filename in it.
+file is served as `/`, so the link carries no filename.
 
 More than one person — repeat the flag:
 
@@ -100,9 +100,7 @@ More than one person — repeat the flag:
 cf-pin up report.html --email user@email.com --email teammate@email.com
 ```
 
-Press `Ctrl-C` to take it down. The URL stops working immediately.
-
-### Recipes
+**Recipes**
 
 | What you built | How to serve it |
 |---|---|
@@ -116,22 +114,25 @@ Dev servers that validate the `Host` header (Vite, Next) need the public hostnam
 allowlisted in their own config — the request arrives as
 `your-host.example.com`, not `localhost`.
 
-## Two modes
+## 🧭 Two modes
 
 ```mermaid
 flowchart TD
-    S[cf-pin up TARGET] --> H{--host given?}
-    H -->|no| Q["Quick tunnel<br/>random *.trycloudflare.com<br/>no account, dies with the process"]
-    H -->|yes| N["Named tunnel<br/>your own hostname<br/>stable, editable allowlist"]
-    Q -.->|"need it tomorrow?"| N
+    who{Who needs to see it?} -->|just me| L["localhost<br/>no tunnel needed"]
+    who -->|someone else, briefly| Q["Quick tunnel<br/>random URL, no account"]
+    who -->|anyone, durably| N["Named tunnel<br/>stable URL<br/>editable allowlist"]
 ```
+
+Named (`--host`) is the recommended default for anything deployed or
+production-facing. Quick is a test tool. If you are the only viewer, skip both
+and use localhost.
 
 | | **Quick** (default) | **Named** (`--host`) |
 |---|---|---|
 | Cloudflare account | not needed | required (`cf-pin login`) |
 | URL | random `*.trycloudflare.com` | your own hostname |
 | Lifetime | while the process runs | stable; restart-safe |
-| Change who's allowed | restart with a new `--email` | `cf-pin allow` / `cf-pin deny` |
+| Change who's allowed | restart with a new `--email` | `cf-pin add` / `cf-pin remove` |
 | Concurrent requests | 200 in flight | no such limit |
 | Server-sent events | not supported | supported |
 | Good for | one-off demos, reviews, a class exercise | anything you'll link to twice |
@@ -141,31 +142,25 @@ Named mode, once you own a domain on Cloudflare:
 ```bash
 cf-pin login                                             # device-code sign-in, once
 cf-pin up dashboard.html --host dash.example.com --email user@email.com
-cf-pin allow --host dash.example.com --email teammate@email.com
+cf-pin add --host dash.example.com --email teammate@email.com
 cf-pin status --host dash.example.com
 ```
 
-## What the visitor sees
+## 👀 What the visitor sees
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor V as Visitor
-    participant B as Browser
-    participant C as Cloudflare edge
-    participant A as Access
+    participant A as Cloudflare Access
     participant T as tunnel
     participant O as origin
 
-    V->>B: opens the link
-    B->>C: GET /
-    C-->>B: 302 to team.cloudflareaccess.com
-    B->>A: enters email
+    V->>A: opens the link
     A->>V: PIN by email (10 min, single use)
-    V->>A: enters PIN
-    A-->>B: signed session cookie
-    B->>C: GET / with cookie
-    C->>T: proxied request
+    V->>A: email + PIN
+    A-->>V: session cookie, redirected
+    V->>T: GET / with cookie
     T->>O: 127.0.0.1:PORT
     O-->>V: the dashboard
 ```
@@ -175,7 +170,7 @@ access."* and **no email is sent** — the gate never confirms or denies who has
 access. PINs are single-use and expire in ten minutes; a session lasts
 `--session` (default `24h`).
 
-## First-time sign-in (named mode only)
+## 🔑 First-time sign-in (named mode only)
 
 Quick mode needs **no account at all**. Named mode is tied to a Cloudflare
 account, so you sign in once **per machine or workspace** — a fresh container or
@@ -195,29 +190,19 @@ code: 9ciemkEp            (valid for 5 minutes)
 Open the link, sign in to Cloudflare, paste the code, approve. Confirm with
 `cf-pin init` — you want `auth  signed in as <you>` and your zone listed.
 
-What to know:
+| Gotcha | What to do |
+|---|---|
+| Code expired | run `cf-pin login` again; codes live five minutes |
+| `request_forbidden` / "No CSRF value available in the session cookie" | sign in at `dash.cloudflare.com` **first**, then reopen the device link in that tab — private windows and in-app browsers break it |
+| Want less than full account access | create an API token with `Cloudflare Tunnel: Edit`, `Access: Apps and Policies: Edit`, `DNS: Edit` and save it to `~/.config/cf-pin/api-token` (mode 600); `cf-pin` picks it up instead |
 
-- Credentials land in `~/.config/cloudflare/config/default.json` for your user on
-  that machine. Nothing is shared between workspaces.
-- The code expires in five minutes. If it lapses, run `cf-pin login` again.
-- Seen `request_forbidden` / *"No CSRF value available in the session cookie"*?
-  Open `https://dash.cloudflare.com` and sign in there **first**, then reopen the
-  device link in that same tab. Private windows and in-app browsers break it.
-- The sign-in grants the CLI access to your whole account. If that's too broad,
-  create an API token with `Cloudflare Tunnel: Edit`,
-  `Access: Apps and Policies: Edit`, `DNS: Edit` and save it instead:
+Credentials land in `~/.config/cloudflare/config/default.json` for your user on
+that machine. Nothing is shared between workspaces.
 
-  ```bash
-  mkdir -p ~/.config/cf-pin && chmod 700 ~/.config/cf-pin
-  printf '%s' 'TOKEN' > ~/.config/cf-pin/api-token && chmod 600 ~/.config/cf-pin/api-token
-  ```
+## 👥 Who's allowed
 
-  `cf-pin` picks it up automatically and skips the device flow entirely.
-
-## Managing who's allowed
-
-Named tunnels keep the allowlist on the Access application, so it can be read
-and changed without redeploying anything:
+Named tunnels keep the allowlist on the Access application, so it is readable and
+editable without redeploying anything:
 
 ```console
 $ cf-pin users --host dash.example.com
@@ -234,18 +219,17 @@ still allowed (2): grader@email.com, user@email.com
 ```
 
 `add`/`remove` are aliases for `allow`/`deny` — same command, friendlier names.
-`users` reads the live policy from Cloudflare; if you're signed out it prints
-the cached copy and labels it `[cached]`. Without `--host` it lists every
-published host.
+`users` reads the live policy; signed out, it prints the cached copy labelled
+`[cached]`. Without `--host` it lists every published host.
 
-Quick tunnels have no application to edit — their allowlist is fixed when the
-process starts, so changing it means restarting with a new `--email` and a new
-URL. That's the main reason to move to `--host` once a link matters.
+Quick tunnels have no application to edit — the allowlist is fixed when the
+process starts, so changing it means a restart, a new `--email`, and a new URL.
+That is the main reason to move to `--host` once a link matters.
 
-## Run it in the background (optional)
+## ⏱️ Autostart (optional)
 
-Named tunnels can come back by themselves after a reboot. `auto` picks a
-mechanism that exists on the machine; you can force one:
+Named tunnels can come back by themselves. `auto` picks a mechanism that exists
+on the machine; you can force one:
 
 ```bash
 cf-pin service install --host dash.example.com                    # auto
@@ -259,104 +243,79 @@ cf-pin service uninstall --host dash.example.com
 |---|---|---|---|
 | `systemd` | systemd user session | boot, before login (with linger) | `Restart=always`; best on a real server |
 | `launchd` | macOS | login | LaunchAgent in `~/Library/LaunchAgents` |
-| `cron` | `crontab` binary and a running cron | boot | `@reboot` line; does nothing if cron isn't running, which is common in containers |
+| `cron` | `crontab` and a running cron | boot | does nothing if cron isn't running — common in containers |
 | `shell` | a shell rc file | you open a shell | `.bashrc` / `.zshrc` / `.profile`; not a boot start |
-| `script` | nothing | whatever calls it | writes `~/.config/cf-pin/autostart-<host>.sh` and tells you where to hook it |
+| `script` | nothing | whatever calls it | writes `~/.config/cf-pin/autostart-<host>.sh` |
 | `auto` | — | — | systemd → launchd → cron → script, first that works |
 
-All five run the same generated runner, which is idempotent: it checks `pgrep`
-for an existing tunnel first, so calling it from `@reboot` *and* a login shell
-starts exactly one tunnel.
+All five exec the same generated runner, which is idempotent — it checks `pgrep`
+first, so double-hooking `@reboot` *and* a login shell still starts one tunnel.
 
-What actually restarts depends on what you shared:
+**What actually restarts depends on what you shared:**
 
 | You shared | After a reboot |
 |---|---|
-| a file (`cf-pin up page.html`) | **fully automatic.** cf-pin owns the static server and the tunnel, so it restarts both. |
-| a folder (`cf-pin up ./site`) | **fully automatic.** Same reason. |
-| an app you already run (`cf-pin up 3000`) | **tunnel only.** cf-pin never started your app and can't restart it. |
-| a local URL (`cf-pin up http://localhost:8501`) | **tunnel only.** Same. |
+| a file or folder | ✅ **fully automatic** — cf-pin owns the static server and the tunnel |
+| an app (`--port`, `--url`) | ⚠️ **tunnel only** — cf-pin never started your app and can't restart it |
 
-So for an app, the service brings the *tunnel* back but the origin is on you:
-give the app its own autostart (a systemd unit, `pm2`, a tmux session your
-shell profile rebuilds, a devcontainer `postStartCommand`). If it isn't running,
-the public URL serves `502` while `cf-pin status` still reports a healthy
-tunnel — the tunnel is fine, the thing behind it is gone. `cf-pin start` warns
-about exactly this when the port is dead.
+For an app, give it its own autostart (a systemd unit, `pm2`, a tmux session your
+profile rebuilds, a devcontainer `postStartCommand`). Otherwise the URL serves
+`502` while `cf-pin status` still reports a healthy tunnel — the tunnel is fine,
+the thing behind it is gone. `cf-pin start` warns about exactly this when the
+port is dead.
 
-In a container there is usually no systemd and no cron. `auto` detects that and
-falls back to `script`, which writes the runner and tells you to call it from
-whatever starts the box — a devcontainer `postStartCommand`, a Coder template
-startup script, a `docker-compose` entrypoint. Nothing here can outlive the
-container itself; the point is only that the tunnel comes back when the
-container does.
+Containers usually have neither systemd nor cron, so `auto` lands on `script` and
+tells you to call it from whatever starts the box. Nothing can outlive the
+container itself; the point is only that the tunnel returns with it.
 
-## What `up --host` actually creates
+## 🛠️ What `up --host` creates
 
-Every step is idempotent: re-running `up` reuses what already exists instead of
-creating a second tunnel or a second Access application.
+Idempotent end to end: re-running `up` reuses what exists instead of creating a
+second tunnel or a second Access application.
 
 ```mermaid
-flowchart LR
-    Z[zone lookup] --> T[tunnel<br/>create or reuse]
-    T --> R[ingress route<br/>hostname to origin]
-    R --> D[proxied CNAME]
-    D --> I[one-time-PIN<br/>identity provider]
-    I --> P[Access app<br/>+ allow-email policy]
-    P --> K[connector token]
+flowchart TD
+    Z[zone lookup] --> T[tunnel create/reuse]
+    T --> R[ingress route] --> D[proxied CNAME]
+    D --> I[OTP identity provider]
+    I --> P[Access app + policy] --> K[connector token]
     K --> U[cloudflared run]
 ```
 
-## How it works
+## ⚙️ How it works
 
 ```
 visitor ──TLS──▶ Cloudflare edge ──▶ Access (email OTP) ──▶ tunnel ──▶ 127.0.0.1:PORT
 ```
 
-Given a file or folder, `cf-pin` starts a static file server from the standard
-library on a free loopback port (from 8100 up), then runs `cloudflared` so
-Cloudflare can reach that port over an already-established outbound connection.
-Nothing binds to a public interface; there is no process listening on a port the
-internet can dial.
+Given a file or folder, `cf-pin` starts a static file server from the Python
+standard library on a free loopback port (from 8100 up), then runs `cloudflared`
+so Cloudflare can reach that port over an already-established outbound
+connection. Nothing binds to a public interface; there is no process listening on
+a port the internet can dial.
 
-State lives in `~/.config/cf-pin/state.json`, mode `0600`, including the
-connector token for named tunnels. Delete that file and `cf-pin` forgets
-everything — the Cloudflare-side resources stay where they are.
+State lives in `~/.config/cf-pin/state.json`, mode `0600`, including the connector
+token for named tunnels. Delete it and `cf-pin` forgets everything — the
+Cloudflare-side resources stay where they are.
 
-## Security model
+## 🛡️ Security model
 
-What this gets you:
+| ✅ What this gets you | ❌ What it doesn't |
+|---|---|
+| every visitor is identified by an email you chose in advance | **not a secret URL** — quick-tunnel hostnames land in logs, chat and `Referer` headers; the allowlist is the control, not the URL |
+| TLS to the edge, encrypted tunnel to your process | **not a VPN** — past the gate, they see the whole app, not a filtered subset |
+| no inbound port, no public IP, no cert on your machine | **not durable on its own** — the process owns the tunnel; named tunnels return with `cf-pin start` |
+| login events visible in the Cloudflare dashboard | **not data protection** — anything your app renders is visible to whoever holds an allowed address, including a compromised inbox |
 
-- every visitor is identified by an email address you chose in advance
-- TLS from the browser to the edge, and an encrypted tunnel from the edge to your process
-- no inbound port, no public IP, no certificate on your machine
-- login events visible in the Cloudflare dashboard
+## ⚠️ Limits
 
-What it does not get you:
+- **Quick tunnels are rate-limited.** A few in a minute returns `429 Tunnelstore request failed`. Wait 60–120s.
+- **Quick-tunnel hostnames change every restart.** Never put one in a slide deck for next week.
+- **Quick tunnels cap at 200 in-flight requests** and don't support server-sent events. Anything that streams needs `--host`.
+- **Corporate mail filters eat OTP emails** more often than you'd think. Check spam, then try another address.
+- **Anything in a dev container dies with the container.** A named tunnel is only "permanent" if something runs `cf-pin start` at boot.
 
-- **Not a secret URL.** Quick-tunnel hostnames are short and end up in logs, chat
-  and `Referer` headers. The allowlist is the control, not the URL.
-- **Not a VPN.** Once someone is past the gate they see the whole app, not a
-  filtered subset of it.
-- **Not durable on its own.** The process owns the tunnel; if it dies, so does
-  the link. Named tunnels only need `cf-pin start` to come back.
-- **Not a data-protection story.** Anything your app renders is visible to
-  whoever holds an allowed address — including a compromised inbox.
-
-## Limits
-
-- **Quick tunnels are rate-limited.** Firing several in a minute returns
-  `429 Tunnelstore request failed`. Wait a minute and retry.
-- **Quick-tunnel hostnames change every restart.** Never put one in a slide deck
-  you'll show next week.
-- **Quick tunnels cap at 200 in-flight requests** and don't support server-sent
-  events. Anything that streams needs `--host`.
-- **Corporate mail filters eat OTP emails** more often than you'd think. If a PIN
-  never arrives, check spam, then try a second address.
-- **Anything in a dev container dies with the container.** A named tunnel is only
-  "permanent" if something runs `cf-pin start --host H` at boot.
-
-## Troubleshooting
+## 🩺 Troubleshooting
 
 | Symptom | Fix |
 |---|---|
@@ -369,7 +328,7 @@ What it does not get you:
 
 Full list with causes: [references/troubleshooting.md](references/troubleshooting.md).
 
-## Commands
+## 📖 Commands
 
 | Command | What it does |
 |---|---|
@@ -377,15 +336,15 @@ Full list with causes: [references/troubleshooting.md](references/troubleshootin
 | `cf-pin login` | Cloudflare device-code sign-in (named mode) |
 | `cf-pin up TARGET [--email] [--host]` | share a file, folder, port or URL |
 | `cf-pin start --host H` | bring a named tunnel back after a reboot |
-| `cf-pin allow --host H --email E` | add an address (`add` is the same command) |
-| `cf-pin deny --host H --email E` | remove one (`remove` is the same command) |
 | `cf-pin users [--host H]` | list the allowlist, live from Cloudflare |
+| `cf-pin add --host H --email E` | add an address (`allow` is the same command) |
+| `cf-pin remove --host H --email E` | remove one (`deny` is the same command) |
 | `cf-pin show` | what's published, its origin, and who's allowed |
 | `cf-pin status [--host H]` | tunnel health + live gate check |
+| `cf-pin service install --host H` | autostart for the tunnel (`--method`, `status`, `print`, `uninstall`) |
 | `cf-pin stop --host H` | stop the local static origin |
-| `cf-pin service install --host H` | systemd/launchd autostart for the tunnel (`uninstall`, `status`, `print`) |
 
-## Project layout
+## 📁 Project layout
 
 ```
 bin/cf-pin                      the CLI — stdlib only, nothing to pip install
@@ -393,7 +352,7 @@ install.sh                      installs cf + cloudflared, links the CLI
 examples/dashboard.html         self-contained demo page
 references/troubleshooting.md   error-by-error fixes
 SKILL.md                        agent-facing instructions
-.github/workflows/ci.yml        compile, shell syntax, subcommand coverage
+.github/workflows/ci.yml        compile, shell syntax, subcommand + template checks
 ```
 
 ## License

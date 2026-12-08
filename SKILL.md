@@ -67,14 +67,24 @@ have them write a scoped token to `~/.config/cf-pin/api-token`, mode 600, with
 `cf-pin` picks it up as `CLOUDFLARE_API_TOKEN` and skips the device flow.
 Never accept a token pasted into chat.
 
-## Choosing a mode
+## Choosing a mode — preference order
 
-- No Cloudflare account, one-off demo, or you're about to close the laptop:
-  **quick** (omit `--host`). Random hostname, dies with the process, allowlist
-  fixed at launch.
-- Anything you'll link to twice, or an allowlist that changes: **named**
-  (`--host`). Needs `cf-pin login` once and a zone in that account. Stable
-  hostname, `allow`/`deny` edit the live policy.
+Pick the smallest thing that works, in this order:
+
+1. **Nobody else needs it?** Don't publish. Open `localhost:PORT` yourself, or
+   port-forward (Coder's port panel, `ssh -L`, `coder port-forward`). No
+   Cloudflare, no tunnel, no gate, nothing to revoke later.
+2. **Someone else needs it durably** — a deployed page, a review link that has
+   to keep working, anything production-facing: **named tunnel** (`--host`).
+   Stable hostname, allowlist you can edit later, survives restarts.
+3. **Someone else needs it for minutes** — a quick look, a class demo, a
+   throwaway test: **quick tunnel** (no `--host`). Random URL, no account, but
+   it dies with the process and the allowlist is frozen at launch.
+
+Say this out loud when recommending: quick is the demo path, named is the one
+you deploy, and localhost beats both when you are the only viewer. Never present
+the ephemeral option as the sensible choice for something that will be linked to
+tomorrow.
 
 ## Keeping it up (optional)
 
