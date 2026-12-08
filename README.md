@@ -2,24 +2,39 @@
 
 **Put a local dashboard on the internet in one command — behind an email + PIN gate.**
 
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](bin/cf-pin)
+[![deps](https://img.shields.io/badge/deps-cf%20%2B%20cloudflared-0ea5e9.svg)](#install)
+[![ports opened](https://img.shields.io/badge/inbound%20ports-0-brightgreen.svg)](#how-it-works)
+
 No firewall rules, no DNS zone file, no reverse proxy, no inbound port. `cf-pin`
 opens an outbound tunnel to Cloudflare and wraps it in a Cloudflare Access
 one-time-PIN login, so a visitor proves an email address before they see a byte
 of your page.
 
-```
-cf-pin up dashboard.html --email myclassmate@school.edu
+```bash
+cf-pin up dashboard.html --email user@email.com
 ```
 
 That prints a URL. Send it. They type their email, get a six-digit PIN, and
 they're in. Everyone else gets `403`.
 
+```mermaid
+flowchart LR
+    V([Visitor]) -->|HTTPS| E[Cloudflare edge]
+    E --> A{Access policy<br/>email + PIN}
+    A -->|allowed| T[cloudflared tunnel]
+    A -->|not on list| X([403 · no email sent])
+    T --> O["127.0.0.1:PORT<br/>(loopback only)"]
+    O --> D[your dashboard]
+```
+
 ---
 
 ## Install
 
-```
-git clone https://github.com/claytonyoung-ELVTR/cf-pin.git
+```bash
+git clone https://github.com/borealBytes/cf-pin.git
 cd cf-pin
 ./install.sh
 ```
@@ -29,7 +44,7 @@ links `cf-pin` into `~/.local/bin`. Requires Node.js 20+ and `curl`.
 
 Then check it:
 
-```
+```bash
 cf-pin init
 ```
 
@@ -37,20 +52,28 @@ cf-pin init
 
 | I want to share... | Command |
 |---|---|
-| One HTML file | `cf-pin up report.html --email them@example.com` |
-| A folder of files | `cf-pin up ./site --email them@example.com` |
-| An app already running | `cf-pin up 3000 --email them@example.com` |
-| Any local URL | `cf-pin up http://localhost:8501 --email them@example.com` |
+| One HTML file | `cf-pin up report.html --email user@email.com` |
+| A folder of files | `cf-pin up ./site --email user@email.com` |
+| An app already running | `cf-pin up 3000 --email user@email.com` |
+| Any local URL | `cf-pin up http://localhost:8501 --email user@email.com` |
 
 Multiple people: repeat `--email`, or pass a comma list in one flag.
 
-```
-cf-pin up report.html --email a@school.edu --email b@school.edu
+```bash
+cf-pin up report.html --email user@email.com --email teammate@email.com
 ```
 
 Press `Ctrl-C` to take it down. The URL stops working immediately.
 
 ## Two modes
+
+```mermaid
+flowchart TD
+    S[cf-pin up TARGET] --> H{--host given?}
+    H -->|no| Q["Quick tunnel<br/>random *.trycloudflare.com<br/>no account, dies with the process"]
+    H -->|yes| N["Named tunnel<br/>your own hostname<br/>stable, editable allowlist"]
+    Q -.->|"need it tomorrow?"| N
+```
 
 | | **Quick** (default) | **Named** (`--host`) |
 |---|---|---|
@@ -62,12 +85,64 @@ Press `Ctrl-C` to take it down. The URL stops working immediately.
 
 Named mode, when you own a domain on Cloudflare:
 
-```
+```bash
 cf-pin login                                        # device-code sign-in, once
-cf-pin up dashboard.html --host dash.example.com --email me@example.com
-cf-pin allow --host dash.example.com --email teammate@example.com
+cf-pin up dashboard.html --host dash.example.com --email user@email.com
+cf-pin allow --host dash.example.com --email teammate@email.com
 cf-pin status --host dash.example.com
 ```
+
+## What the visitor sees
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor V as Visitor
+    participant B as Browser
+    participant C as Cloudflare edge
+    participant A as Access
+    participant T as tunnel
+    participant O as origin
+
+    V->>B: opens the link
+    B->>C: GET /
+    C-->>B: 302 to team.cloudflareaccess.com
+    B->>A: enters email
+    A->>V: PIN by email (10 min, single use)
+    V->>A: enters PIN
+    A-->>B: signed session cookie
+    B->>C: GET / with cookie
+    C->>T: proxied request
+    T->>O: 127.0.0.1:PORT
+    O-->>V: the dashboard
+```
+
+An address that isn't on the allowlist gets "That account does not have access."
+and **no email is sent** — the gate never confirms or denies who has access.
+
+## What `up --host` actually creates
+
+Every step is idempotent: re-running `up` reuses what already exists instead of
+creating a second tunnel or a second app.
+
+```mermaid
+flowchart LR
+    Z[zone lookup] --> T[tunnel<br/>create or reuse]
+    T --> R[ingress route<br/>hostname to origin]
+    R --> D[proxied CNAME]
+    D --> I[one-time-PIN<br/>identity provider]
+    I --> P[Access app<br/>+ allow-email policy]
+    P --> K[connector token]
+    K --> U[cloudflared run]
+```
+
+`cf-pin` starts a static file server on a free loopback port if you gave it a
+file or folder, then runs `cloudflared` so Cloudflare can reach that port over
+an already-established outbound connection. Nothing binds to a public
+interface; there is no software listening on a port the internet can dial.
+
+State lives in `~/.config/cf-pin/state.json` (mode `0600`), including the
+connector token for named tunnels.
 
 ## Commands
 
@@ -82,34 +157,18 @@ cf-pin status --host dash.example.com
 | `cf-pin status [--host H]` | tunnel health + live gate check |
 | `cf-pin stop --host H` | stop the local static origin |
 
-## What the visitor sees
+## For instructors
 
-1. Opens your URL.
-2. Redirected to `<your-team>.cloudflareaccess.com`, types their email.
-3. Gets a PIN by email — single use, ten minutes.
-4. Lands on your page, and stays signed in for `--session` (default 24h).
+The whole student flow is two commands after the clone:
 
-An address that isn't on the allowlist gets "That account does not have access."
-and **no email is sent** — the gate doesn't confirm or deny who has access.
-
-## How it works
-
-```
-visitor ──TLS──▶ Cloudflare edge ──▶ Access (email OTP) ──▶ tunnel ──▶ 127.0.0.1:PORT
-                                                                       your dashboard
+```bash
+./install.sh
+cf-pin up dashboard.html --email user@email.com
 ```
 
-`cf-pin` starts a static file server on a free loopback port if you gave it a
-file or folder, then runs `cloudflared` so Cloudflare can reach that port over
-an already-established outbound connection. Nothing binds to a public
-interface; there is no software listening on a port the internet can dial.
-
-For `--host`, it also creates the tunnel, the proxied CNAME, the one-time-PIN
-identity provider and the Access application with an allow-email policy — all
-idempotent, so re-running `up` reuses what exists.
-
-State lives in `~/.config/cf-pin/state.json` (mode `0600`), including the
-connector token for named tunnels.
+No accounts, no login step, no DNS. If a student's link has to survive past the
+demo, they need their own Cloudflare account and a domain — that's the only
+place `--host` is worth teaching.
 
 ## Caveats
 

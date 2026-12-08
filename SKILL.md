@@ -26,10 +26,10 @@ rules first.
 
 ```bash
 cf-pin init                                            # install deps, check auth
-cf-pin up report.html --email them@example.com          # quick: no account, random URL
-cf-pin up 3000 --email them@example.com                 # quick: running app
-cf-pin up report.html --host dash.example.com --email them@example.com   # named
-cf-pin allow --host dash.example.com --email other@example.com
+cf-pin up report.html --email user@email.com          # quick: no account, random URL
+cf-pin up 3000 --email user@email.com                 # quick: running app
+cf-pin up report.html --host dash.example.com --email user@email.com   # named
+cf-pin allow --host dash.example.com --email teammate@email.com
 cf-pin show                                            # what's up, who's allowed
 cf-pin status --host dash.example.com                  # health + live gate probe
 ```

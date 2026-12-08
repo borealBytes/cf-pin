@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Syntax check
+        run: python -m py_compile bin/cf-pin
+
+      - name: Shell check
+        run: bash -n install.sh
+
+      - name: CLI runs without dependencies
+        run: |
+          chmod +x bin/cf-pin
+          ./bin/cf-pin --version
+          ./bin/cf-pin --help
+          ./bin/cf-pin show || true
+
+      - name: Docs reference real commands
+        run: |
+          set -eu
+          for cmd in init login up start allow deny show status stop; do
+            ./bin/cf-pin "$cmd" --help > /dev/null 2>&1 || {
+              echo "subcommand '$cmd' missing from the CLI"; exit 1; }
+          done

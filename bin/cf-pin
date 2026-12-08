@@ -3,9 +3,9 @@
 
 One command, no ports opened, no reverse proxy config:
 
-    cf-pin up report.html --email you@school.edu        # instant, no account
-    cf-pin up 3000 --email you@school.edu               # expose a running app
-    cf-pin up report.html --host dash.example.com --email you@school.edu
+    cf-pin up report.html --email user@email.com        # instant, no account
+    cf-pin up 3000 --email user@email.com               # expose a running app
+    cf-pin up report.html --host dash.example.com --email user@email.com
 
 Without --host it uses a Cloudflare Quick Tunnel: a random *.trycloudflare.com
 URL that lives as long as the process, gated by Cloudflare Access one-time PIN.
