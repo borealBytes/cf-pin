@@ -35,3 +35,18 @@ jobs:
             ./bin/cf-pin "$cmd" --help > /dev/null 2>&1 || {
               echo "subcommand '$cmd' missing from the CLI"; exit 1; }
           done
+
+      - name: Autostart templates render
+        run: |
+          set -eu
+          export HOME="$(mktemp -d)"
+          mkdir -p "$HOME/.config/cf-pin"
+          cat > "$HOME/.config/cf-pin/state.json" <<'JSON'
+          {"dash.example.com":{"kind":"static","root":"/tmp","port":8100,
+           "tunnel_id":"t","tunnel_name":"n","app_id":"a","idp_id":"i",
+           "zone":"example.com","local_url":"http://127.0.0.1:8100",
+           "emails":["u@e.com"],"token":"tok"}}
+          JSON
+          for m in systemd launchd cron shell script; do
+            ./bin/cf-pin service print --host dash.example.com --method "$m" > /dev/null
+          done

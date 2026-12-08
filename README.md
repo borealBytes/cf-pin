@@ -244,15 +244,29 @@ URL. That's the main reason to move to `--host` once a link matters.
 
 ## Run it in the background (optional)
 
-Named tunnels can be installed as a user service so the link comes back by
-itself after a reboot:
+Named tunnels can come back by themselves after a reboot. `auto` picks a
+mechanism that exists on the machine; you can force one:
 
 ```bash
-cf-pin service install --host dash.example.com     # systemd user unit, launchd on macOS
-cf-pin service status  --host dash.example.com     # service state + live gate check
+cf-pin service install --host dash.example.com                    # auto
+cf-pin service install --host dash.example.com --method cron      # force one
+cf-pin service status  --host dash.example.com                    # + live gate check
+cf-pin service print   --host dash.example.com --method shell     # inspect first
 cf-pin service uninstall --host dash.example.com
-cf-pin service print   --host dash.example.com     # show the unit without installing it
 ```
+
+| Method | Needs | Fires when | Notes |
+|---|---|---|---|
+| `systemd` | systemd user session | boot, before login (with linger) | `Restart=always`; best on a real server |
+| `launchd` | macOS | login | LaunchAgent in `~/Library/LaunchAgents` |
+| `cron` | `crontab` binary and a running cron | boot | `@reboot` line; does nothing if cron isn't running, which is common in containers |
+| `shell` | a shell rc file | you open a shell | `.bashrc` / `.zshrc` / `.profile`; not a boot start |
+| `script` | nothing | whatever calls it | writes `~/.config/cf-pin/autostart-<host>.sh` and tells you where to hook it |
+| `auto` | — | — | systemd → launchd → cron → script, first that works |
+
+All five run the same generated runner, which is idempotent: it checks `pgrep`
+for an existing tunnel first, so calling it from `@reboot` *and* a login shell
+starts exactly one tunnel.
 
 What actually restarts depends on what you shared:
 
@@ -270,9 +284,12 @@ the public URL serves `502` while `cf-pin status` still reports a healthy
 tunnel — the tunnel is fine, the thing behind it is gone. `cf-pin start` warns
 about exactly this when the port is dead.
 
-In a container there is no init system to register with. `service install`
-detects that, writes `~/.config/cf-pin/autostart-<host>.sh`, and tells you to
-call it from whatever starts the box. It still dies with the container.
+In a container there is usually no systemd and no cron. `auto` detects that and
+falls back to `script`, which writes the runner and tells you to call it from
+whatever starts the box — a devcontainer `postStartCommand`, a Coder template
+startup script, a `docker-compose` entrypoint. Nothing here can outlive the
+container itself; the point is only that the tunnel comes back when the
+container does.
 
 ## What `up --host` actually creates
 

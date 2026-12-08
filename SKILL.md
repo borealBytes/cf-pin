@@ -78,9 +78,27 @@ Never accept a token pasted into chat.
 
 ## Keeping it up (optional)
 
-`cf-pin service install --host H` registers a systemd user unit (launchd on
-macOS) that runs `cf-pin start --host H`, so the link returns after a reboot.
-`print` shows the unit, `status` reports it, `uninstall` removes it.
+`cf-pin service install --host H` makes the link come back after a restart;
+`--method` chooses how, and `auto` (default) picks one that exists:
+
+| Method | Needs | Fires when |
+|---|---|---|
+| `systemd` | systemd user session | boot (with linger) |
+| `launchd` | macOS | login |
+| `cron` | `crontab` + a running cron | boot |
+| `shell` | a shell rc file | you open a shell |
+| `script` | nothing | whatever you hook it to |
+
+Pick deliberately when systemd is missing: containers usually have neither
+systemd nor cron, so `auto` lands on `script` — say that plainly rather than
+implying the link survives a rebuild. Use `cron` only after confirming a cron
+daemon actually runs (`crontab -l` can succeed while nothing executes), and
+`shell` only when "starts when I open a terminal" is acceptable. `print` renders
+any method's artifact without installing it, which is the safe way to show a
+user what will be written.
+
+All methods exec the same idempotent runner (`pgrep` guard), so double-hooking
+`@reboot` and a login shell still yields one tunnel.
 
 Be precise about what that covers, because the distinction is the whole point:
 
