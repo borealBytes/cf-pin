@@ -41,6 +41,12 @@ say refresh "syncing fork with $TARGET_REPO"
 gh repo sync "$FORK" --source "$TARGET_REPO" >/dev/null 2>&1 || say warn "fork sync skipped"
 git -C "$UPSTREAM_DIR" fetch --depth 1 origin main >/dev/null 2>&1
 git -C "$UPSTREAM_DIR" checkout -q -B "$BRANCH" origin/main
+# a shallow reset can leave sparse paths unmaterialised
+git -C "$UPSTREAM_DIR" sparse-checkout reapply >/dev/null 2>&1 || true
+[ -f "$UPSTREAM_DIR/website/scripts/generate-skill-docs.py" ] || {
+  echo "error: sparse checkout is missing website/scripts; delete $UPSTREAM_DIR and re-run" >&2
+  exit 1
+}
 
 say content "$REPO_DIR/skills/$SKILL -> $DEST"
 rsync -a --delete "$REPO_DIR/skills/$SKILL/" "$UPSTREAM_DIR/$DEST/"
