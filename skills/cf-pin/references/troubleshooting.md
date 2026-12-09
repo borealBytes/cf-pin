@@ -75,6 +75,20 @@ The zone isn't in the account you signed in to, or the token lacks `DNS: Edit`
 for it. `cf-pin init` lists the zones it can see. If the list is empty, the
 token is scoped wrong or you're in the wrong Cloudflare account.
 
+## Zero Trust was never set up on this account
+
+Access applications need a Zero Trust organization (`<team>.cloudflareaccess.com`).
+`cf-pin` creates one on the first `--host` publish — you should see
+`zerotrust created Team domain …`. If it fails instead:
+
+- the token is missing `Access: Apps and Policies: Edit` (an OAuth `cf-pin login`
+  has it; a hand-made API token often doesn't);
+- the generated team name is taken — just re-run, it picks a new suffix;
+- the account is on a plan that can't create one — open
+  https://one.dash.cloudflare.com once and finish setup, then re-run.
+
+`cf-pin init` prints the current state either way.
+
 ## `unauthorized` / `401` from `cf`
 
 `cf` is not signed in. `cf-pin login`, or drop a token at

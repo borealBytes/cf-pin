@@ -71,6 +71,13 @@ have them write a scoped token to `~/.config/cf-pin/api-token`, mode 600, with
 `cf-pin` picks it up as `CLOUDFLARE_API_TOKEN` and skips the device flow.
 Never accept a token pasted into chat.
 
+Access needs a Zero Trust organization, and accounts that have never used
+Access don't have one. `cf-pin` checks after sign-in and creates it on the first
+`--host` publish, printing `zerotrust created Team domain <team>.cloudflareaccess.com`.
+If creation fails, the usual causes are a token without
+`Access: Apps and Policies: Edit`, or a team name collision — re-running picks a
+fresh domain. `cf-pin init` shows the current state.
+
 ## Choosing a mode — preference order
 
 Pick the smallest thing that works, in this order:

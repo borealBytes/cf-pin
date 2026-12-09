@@ -241,6 +241,10 @@ Open the link, sign in to Cloudflare, paste the code, approve. Confirm with
 Credentials land in `~/.config/cloudflare/config/default.json` for your user on
 that machine. Nothing is shared between workspaces.
 
+Zero Trust (Access) is set up for you: a `<team>.cloudflareaccess.com` login
+domain is created on the first `--host` publish if the account has never used
+Access, and `cf-pin init` reports whether it exists. Free plan, 50 users.
+
 ## 👥 Who's allowed
 
 Named tunnels keep the allowlist on the Access application, so it is readable and
@@ -317,7 +321,8 @@ second tunnel or a second Access application.
 
 ```mermaid
 flowchart TD
-    Z[zone lookup] --> T[tunnel create/reuse]
+    Z[zone lookup] --> ZT[Zero Trust org<br/>created if missing]
+    ZT --> T[tunnel create/reuse]
     T --> R[ingress route] --> D[proxied CNAME]
     D --> I[OTP identity provider]
     I --> P[Access app + policy] --> K[connector token]

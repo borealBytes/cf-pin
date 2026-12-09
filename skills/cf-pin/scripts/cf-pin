@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -299,7 +300,63 @@ def ensure_dns(zone: dict, host: str, tunnel_id: str) -> None:
     step("dns", f"{host} (created)")
 
 
-def ensure_idp() -> str:
+def cf_try(args: list[str]) -> tuple[dict | None, str]:
+    """A cf call that hands back the error text instead of exiting."""
+    p = subprocess.run(["cf"] + args, text=True, capture_output=True)
+    out = (p.stdout or "").strip()
+    if p.returncode != 0 or not out:
+        return None, (p.stderr or out or "").strip()
+    try:
+        return json.loads(out), ""
+    except json.JSONDecodeError:
+        return None, out[:300]
+
+
+def team_domain(zone_name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", zone_name.split(".")[0].lower()).strip("-") or "cf-pin"
+    return f"{base}-{secrets.token_hex(2)}"
+
+
+def zero_trust_org() -> dict | None:
+    data, _ = cf_try(["zero-trust", "organization", "get"])
+    org = unwrap(data) if data else None
+    return org if isinstance(org, dict) and org else None
+
+
+def ensure_zero_trust(zone: dict) -> str:
+    """Access needs a Zero Trust organization. Not every account has one; make it."""
+    org = zero_trust_org()
+    if org and org.get("auth_domain"):
+        step("zerotrust", f"enabled — {org['auth_domain']}")
+        return org["auth_domain"]
+
+    if org:  # exists but never got a team domain
+        domain = team_domain(zone["name"])
+        body = {"name": org.get("name") or zone["name"], "auth_domain": domain}
+        cf_try(["zero-trust", "organization", "update", "--body", json.dumps(body)])
+        org = zero_trust_org() or {}
+        if org.get("auth_domain"):
+            step("zerotrust", f"team domain set — {org['auth_domain']}")
+            return org["auth_domain"]
+
+    domain = team_domain(zone["name"])
+    body = {"name": zone["name"], "auth_domain": domain, "session_duration": "24h"}
+    data, err = cf_try(["zero-trust", "organization", "create", "--body", json.dumps(body)])
+    if not data:  # team name taken, or the token lacks Access: Edit
+        body["auth_domain"] = team_domain(zone["name"])
+        data, err = cf_try(["zero-trust", "organization", "create", "--body", json.dumps(body)])
+    org = zero_trust_org() or {}
+    if not org.get("auth_domain"):
+        die("could not enable Zero Trust on this account.\n"
+            f"  {err.splitlines()[0] if err else 'no detail returned'}\n"
+            "  Open https://one.dash.cloudflare.com once and finish the Access setup,\n"
+            "  or use a token with 'Access: Apps and Policies: Edit'.")
+    say(f"  zerotrust   created Team domain {org['auth_domain']} "
+        f"(free plan, 50 users)")
+    return org["auth_domain"]
+
+
+def ensure_otp_idp() -> str:
     for i in as_list(cf(["zero-trust", "identity-providers", "list"], check=False)):
         if i.get("type") == "onetimepin":
             step("idp", "one-time PIN (reused)")
@@ -411,6 +468,11 @@ def cmd_init(args) -> None:
         step("auth", f"signed in as {who.get('email', '?')}")
         zones = as_list(cf(["zones", "list"], check=False))
         step("zones", ", ".join(z.get("name", "") for z in zones) or "(none)")
+        org = zero_trust_org() or {}
+        if org.get("auth_domain"):
+            step("zerotrust", f"enabled ({org['auth_domain']})")
+        else:
+            step("zerotrust", "not set up yet — created automatically on the first --host publish")
         st = load_state()
         if st:
             step("published", ", ".join(st))
@@ -472,11 +534,12 @@ def cmd_up(args) -> None:
     require_auth()
     zone = zone_for(args.host)
     step("zone", zone["name"])
+    ensure_zero_trust(zone)
     name = args.tunnel_name or "cfpin-" + args.host.replace(".", "-")
     tunnel = ensure_tunnel(name)
     ensure_route(tunnel["id"], args.host, origin["url"])
     ensure_dns(zone, args.host, tunnel["id"])
-    idp = ensure_idp()
+    idp = ensure_otp_idp()
     app = find_app(args.host)
     if app:
         merge_emails(app["id"], emails, idp, args.host)
